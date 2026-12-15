@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from backend.services.academic_filter import classify_academic_noise, is_reference_heading
 from backend.services.document_processor import normalize_text, split_sentences
 from backend.services.web_content import WebSource
 
@@ -28,16 +29,24 @@ def segment_sources(sources: list[WebSource], maximum_passages_per_page: int, ma
             continue
         clean = clean_source_text(source.text, maximum_characters)
         seen: set[str] = set()
-        for position, sentence in enumerate(split_sentences(clean), start=1):
+        in_refs = False
+        kept_count = 0
+        for sentence in split_sentences(clean):
             sentence = sentence.strip()
+            if is_reference_heading(sentence):
+                in_refs = True
+            noise = classify_academic_noise(sentence, in_references_section=in_refs)
+            if noise["is_noise"]:
+                continue
             key = sentence.lower()
             if len(sentence) < 20 or key in seen:
                 continue
             seen.add(key)
+            kept_count += 1
             passages.append(
                 {
                     "source_id": source_index,
-                    "position": position,
+                    "position": kept_count,
                     "text": sentence,
                     "url": source.url,
                     "title": source.title,

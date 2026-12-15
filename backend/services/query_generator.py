@@ -1,8 +1,11 @@
-"""Small deterministic search-query generator for selected passages."""
+"""Distinctive deterministic search-query generator for source discovery."""
 
 from __future__ import annotations
 
 import re
+from collections import Counter
+
+from backend.services.tfidf_model import extract_meaningful_tokens, is_generic_boilerplate
 
 
 ACADEMIC_STOPWORDS = {
@@ -21,7 +24,7 @@ def _clean_text(text: str, limit: int) -> str:
 
 
 def keyword_query(text: str, maximum_words: int = 10) -> str:
-    """Create a stable keyword query without NLP models or provider-specific logic."""
+    """Create a stable keyword query prioritizing uncommon technical terms."""
     terms = re.findall(r"[A-Za-z][A-Za-z0-9'-]{2,}", text.lower())
     unique: list[str] = []
     for term in terms:
@@ -33,34 +36,115 @@ def keyword_query(text: str, maximum_words: int = 10) -> str:
 
 
 def generate_queries(passage: dict, maximum_queries: int = 2) -> list[str]:
-    """Produce search queries optimized for public web & academic source discovery.
-
-    Strategy 1: Unquoted natural query (allows semantic / token search to find papers/articles).
-    Strategy 2: Compact quoted n-gram (6-8 words) for verbatim match discovery.
-    Strategy 3: Distinct keyword query for domain-specific matching.
-    """
+    """Produce bounded search queries for one passage (compatible with existing callers)."""
     text = str(passage.get("text", "")).strip()
     clean = re.sub(r"\s+", " ", text).strip().strip('"')
     if not clean:
         return []
 
     queries: list[str] = []
-
-    # 1. Natural unquoted query (up to 140 chars)
     natural = _clean_text(clean, 140)
     if natural:
         queries.append(natural)
 
-    # 2. Compact quoted phrase (first 7-9 salient words)
     words = clean.split()
     if len(words) >= 6 and maximum_queries > len(queries):
-        phrase = " ".join(words[:min(8, len(words))])
+        phrase = " ".join(words[: min(8, len(words))])
         queries.append(f'"{phrase}"')
 
-    # 3. High-information domain keywords
     if len(queries) < maximum_queries:
         kw = keyword_query(clean)
         if kw and kw not in queries:
             queries.append(kw)
 
     return queries[:maximum_queries]
+
+
+def _distinctiveness_score(text: str, doc_freq: Counter[str]) -> float:
+    """Rank passages by rare technical vocabulary, acronyms, and non-boilerplate content."""
+    if is_generic_boilerplate(text):
+        return 0.0
+    meaningful = extract_meaningful_tokens(text)
+    if len(meaningful) < 5:
+        return 0.0
+
+    rarity_sum = sum(1.0 / max(1, doc_freq[tok]) for tok in set(meaningful))
+    acronyms = len(re.findall(r"\b[A-Z]{2,}[A-Za-z0-9-]*\b", text))
+    hyphenated = len(re.findall(r"\b[A-Za-z]+-[A-Za-z]+\b", text))
+    length_bonus = min(1.5, len(meaningful) / 12.0)
+    return rarity_sum + 0.6 * acronyms + 0.4 * hyphenated + length_bonus
+
+
+def generate_diverse_document_queries(
+    passages: list[dict],
+    maximum_queries: int = 8,
+) -> list[dict]:
+    """Select distinctive non-redundant passages and emit 5-10 diverse search queries."""
+    if not passages or maximum_queries <= 0:
+        return []
+
+    doc_freq: Counter[str] = Counter()
+    passage_tokens: list[set[str]] = []
+    for p in passages:
+        toks = set(extract_meaningful_tokens(str(p.get("text", ""))))
+        passage_tokens.append(toks)
+        for tok in toks:
+            doc_freq[tok] += 1
+
+    scored_indices = sorted(
+        range(len(passages)),
+        key=lambda i: _distinctiveness_score(str(passages[i].get("text", "")), doc_freq),
+        reverse=True,
+    )
+
+    selected_token_sets: list[set[str]] = []
+    queries_out: list[dict] = []
+    seen_queries: set[str] = set()
+
+    for idx in scored_indices:
+        if len(queries_out) >= maximum_queries:
+            break
+        passage = passages[idx]
+        text = re.sub(r"\s+", " ", str(passage.get("text", ""))).strip().strip('"')
+        toks = passage_tokens[idx]
+        if len(toks) < 5 or is_generic_boilerplate(text):
+            continue
+
+        # Avoid repeatedly searching nearly identical passages.
+        if any(
+            len(toks & prev) / max(1, len(toks | prev)) > 0.60
+            for prev in selected_token_sets
+        ):
+            continue
+        selected_token_sets.append(toks)
+
+        pid = int(passage.get("passage_id", idx + 1))
+        # Strategy A: Rare technical keyword combination
+        rare_sorted = sorted(toks, key=lambda t: (doc_freq[t], -len(t)))
+        kw = " ".join(rare_sorted[:8])
+        if kw and kw.lower() not in seen_queries:
+            seen_queries.add(kw.lower())
+            queries_out.append({"passage_id": pid, "query": kw, "strategy": "technical_keywords"})
+
+        if len(queries_out) >= maximum_queries:
+            break
+
+        # Strategy B: Distinctive quoted 7-word phrase from the richest clause
+        words = text.split()
+        if len(words) >= 7:
+            best_start = 0
+            best_score = -1.0
+            for s in range(0, len(words) - 6):
+                window_str = " ".join(words[s : s + 7])
+                w_toks = extract_meaningful_tokens(window_str)
+                sc = sum(1.0 / max(1, doc_freq[t]) for t in set(w_toks))
+                if sc > best_score:
+                    best_score = sc
+                    best_start = s
+            phrase = " ".join(words[best_start : best_start + 7])
+            quoted = f'"{phrase}"'
+            if quoted.lower() not in seen_queries:
+                seen_queries.add(quoted.lower())
+                queries_out.append({"passage_id": pid, "query": quoted, "strategy": "distinctive_phrase"})
+
+    return queries_out[:maximum_queries]
