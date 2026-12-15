@@ -1,9 +1,12 @@
-"""Modern, highly professional Streamlit frontend for Explainable Semantic Plagiarism Detection."""
+"""Clean, explainable Streamlit frontend for Explainable Semantic Plagiarism Detection."""
 
 from __future__ import annotations
 
+import hashlib
+import html
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -13,11 +16,18 @@ import streamlit as st
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:5000").rstrip("/")
 REQUEST_TIMEOUT = int(os.getenv("FRONTEND_REQUEST_TIMEOUT", "180"))
-SAMPLE_FILE = Path(__file__).resolve().parent.parent / "data" / "test.pdf"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+SAMPLE_FILE = PROJECT_ROOT / "data" / "test.pdf"
+EVAL_REPORT_PATH = PROJECT_ROOT / "results" / "evaluation_report.json"
 
-# -------------------------------------------------------------
-# Page Configuration & Professional CSS Styling
-# -------------------------------------------------------------
+METHOD_LABELS = {
+    "hybrid_minilm": "TF-IDF + MiniLM Hybrid (Default)",
+    "hybrid_mpnet": "TF-IDF + MPNet Hybrid",
+    "minilm_only": "MiniLM Sentence-BERT Only",
+    "mpnet_only": "MPNet Sentence-BERT Only",
+    "tfidf_only": "TF-IDF Lexical Only",
+}
+
 st.set_page_config(
     page_title="Explainable Semantic Plagiarism Detection",
     page_icon="🔍",
@@ -25,282 +35,274 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-PROFESSIONAL_CSS = """
+THEME_SAFE_CSS = """
 <style>
-    /* Global Typography & Palette */
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-    
-    html, body, [class*="css"] {
-        font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-    }
-
-    /* Main Container Padding */
     .main .block-container {
-        padding-top: 2rem;
+        padding-top: 1.5rem;
         padding-bottom: 3rem;
-        max-width: 1200px;
+        max-width: 1180px;
     }
-
-    /* Hero Header Banner */
     .hero-banner {
-        background: linear-gradient(135deg, rgba(99, 102, 241, 0.12) 0%, rgba(168, 85, 247, 0.06) 100%);
-        border: 1px solid rgba(99, 102, 241, 0.25);
-        border-radius: 16px;
-        padding: 24px 28px;
-        margin-bottom: 24px;
+        border: 1px solid rgba(99, 102, 241, 0.30);
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.12), rgba(168, 85, 247, 0.06));
+        border-radius: 14px;
+        padding: 20px 24px;
+        margin-bottom: 18px;
     }
     .hero-title {
-        font-size: 1.85rem;
+        font-size: 1.7rem;
         font-weight: 700;
-        letter-spacing: -0.5px;
         margin-bottom: 6px;
-        background: linear-gradient(90deg, #818cf8, #c084fc);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
     }
-    .hero-subtitle {
-        font-size: 0.95rem;
-        color: #94a3b8;
-        line-height: 1.5;
-        margin-bottom: 8px;
-    }
-    .hero-disclaimer {
-        font-size: 0.8rem;
-        color: #64748b;
-    }
-
-    /* Metric Cards */
-    div[data-testid="stMetric"] {
-        background: linear-gradient(145deg, rgba(30, 41, 59, 0.6) 0%, rgba(15, 23, 42, 0.8) 100%);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        padding: 16px 20px;
-        border-radius: 14px;
-        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
-        transition: transform 0.15s ease, border-color 0.15s ease;
-    }
-    div[data-testid="stMetric"]:hover {
-        border-color: rgba(99, 102, 241, 0.4);
-    }
-    div[data-testid="stMetricLabel"] {
-        font-size: 0.8rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.6px;
-        color: #94a3b8;
-    }
-    div[data-testid="stMetricValue"] {
-        font-size: 1.75rem;
-        font-weight: 700;
-        color: #f8fafc;
-    }
-
-    /* Risk Badges */
     .badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 5px 14px;
-        border-radius: 9999px;
-        font-size: 0.82rem;
+        display: inline-block;
+        padding: 4px 12px;
+        border-radius: 999px;
+        font-size: 0.8rem;
         font-weight: 600;
         text-transform: uppercase;
-        letter-spacing: 0.5px;
+        letter-spacing: 0.4px;
     }
-    .badge-high { background-color: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
-    .badge-likely { background-color: rgba(249, 115, 22, 0.18); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.4); }
-    .badge-possible { background-color: rgba(234, 179, 8, 0.18); color: #facc15; border: 1px solid rgba(234, 179, 8, 0.4); }
-    .badge-none { background-color: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
-
+    .badge-high { background: rgba(239, 68, 68, 0.16); color: #dc2626; border: 1px solid rgba(239, 68, 68, 0.45); }
+    .badge-likely { background: rgba(249, 115, 22, 0.16); color: #ea580c; border: 1px solid rgba(249, 115, 22, 0.45); }
+    .badge-possible { background: rgba(234, 179, 8, 0.18); color: #a16207; border: 1px solid rgba(234, 179, 8, 0.50); }
+    .badge-none { background: rgba(16, 185, 129, 0.16); color: #059669; border: 1px solid rgba(16, 185, 129, 0.45); }
     .badge-type {
-        background-color: rgba(99, 102, 241, 0.15);
-        color: #a5b4fc;
-        border: 1px solid rgba(99, 102, 241, 0.35);
-        padding: 3px 10px;
+        display: inline-block;
+        padding: 3px 9px;
         border-radius: 6px;
         font-size: 0.78rem;
         font-family: monospace;
         font-weight: 600;
+        background: rgba(99, 102, 241, 0.14);
+        border: 1px solid rgba(99, 102, 241, 0.35);
     }
-
-    /* Card Panels */
-    .custom-card {
-        background: rgba(30, 41, 59, 0.45);
-        border: 1px solid rgba(255, 255, 255, 0.08);
-        border-radius: 14px;
-        padding: 20px;
-        margin-bottom: 16px;
-    }
-    .passage-title {
-        font-size: 0.78rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-        color: #94a3b8;
-        margin-bottom: 8px;
-    }
-    .passage-body {
-        font-size: 0.94rem;
-        line-height: 1.55;
-        background: rgba(15, 23, 42, 0.6);
-        padding: 14px;
-        border-radius: 10px;
+    .passage-box {
+        border: 1px solid rgba(128, 128, 128, 0.25);
         border-left: 4px solid #6366f1;
-        color: #e2e8f0;
+        border-radius: 8px;
+        padding: 12px 14px;
+        line-height: 1.6;
+        font-size: 0.94rem;
     }
-    .source-body {
+    .source-box {
         border-left-color: #ec4899;
     }
-    .explanation-callout {
-        background: linear-gradient(135deg, rgba(59, 130, 246, 0.08) 0%, rgba(99, 102, 241, 0.05) 100%);
-        border: 1px solid rgba(99, 102, 241, 0.25);
-        padding: 14px;
-        border-radius: 10px;
-        font-size: 0.9rem;
-        color: #bfdbfe;
-        margin-top: 12px;
-        line-height: 1.5;
+    .term-hit {
+        background: rgba(250, 204, 21, 0.35);
+        padding: 1px 4px;
+        border-radius: 4px;
+        font-weight: 600;
     }
-
-    /* History Table Card */
-    .history-card {
-        background: rgba(30, 41, 59, 0.35);
-        border: 1px solid rgba(255, 255, 255, 0.06);
-        border-radius: 10px;
-        padding: 12px 16px;
-        margin-bottom: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-    }
+    .doc-highlight-high { background: rgba(239, 68, 68, 0.22); padding: 2px 5px; border-radius: 4px; }
+    .doc-highlight-likely { background: rgba(249, 115, 22, 0.22); padding: 2px 5px; border-radius: 4px; }
+    .doc-highlight-possible { background: rgba(234, 179, 8, 0.25); padding: 2px 5px; border-radius: 4px; }
 </style>
 """
-st.markdown(PROFESSIONAL_CSS, unsafe_allow_html=True)
+st.markdown(THEME_SAFE_CSS, unsafe_allow_html=True)
 
 
-# -------------------------------------------------------------
-# API Helper Functions
-# -------------------------------------------------------------
 def request_backend(method: str, path: str, **kwargs):
-    """Make a backend request with comprehensive error handling."""
+    """Send an HTTP request to Flask with user-friendly connection and error reporting."""
     try:
-        url = f"{BACKEND_URL}{path}"
-        response = requests.request(method, url, timeout=REQUEST_TIMEOUT, **kwargs)
+        response = requests.request(method, f"{BACKEND_URL}{path}", timeout=REQUEST_TIMEOUT, **kwargs)
     except requests.RequestException:
-        return None, f"⚠️ Unable to connect to backend at `{BACKEND_URL}`. Ensure Flask API is running."
+        return None, f"Unable to connect to backend at `{BACKEND_URL}`. Ensure Flask API is running."
 
     try:
         payload = response.json()
     except Exception:
-        raw_text = response.text.strip() if response.text else f"HTTP {response.status_code}"
-        if "<!doctype html>" in raw_text.lower() or "<html" in raw_text.lower():
-            raw_text = f"Server returned HTTP {response.status_code}"
-        return None, f"Backend error: {raw_text}"
+        return None, f"Backend returned HTTP {response.status_code}."
 
     if not response.ok:
-        msg = payload.get("message", f"Request failed with status code {response.status_code}.")
-        return None, msg
-
+        return None, payload.get("message", f"Request failed with HTTP {response.status_code}.")
     return payload, None
-
-
-def get_health():
-    """Fetch backend system health and configuration status."""
-    return request_backend("GET", "/api/health")
 
 
 def format_risk_badge(risk: str) -> str:
     mapping = {
-        "highly_suspicious": '<span class="badge badge-high">🔴 Highly Suspicious</span>',
-        "likely_plagiarism": '<span class="badge badge-likely">🟠 Likely Plagiarism</span>',
-        "possibly_similar": '<span class="badge badge-possible">🟡 Possibly Similar</span>',
-        "no_strong_evidence": '<span class="badge badge-none">🟢 No Strong Evidence</span>',
+        "highly_suspicious": '<span class="badge badge-high">Highly Suspicious</span>',
+        "likely_plagiarism": '<span class="badge badge-likely">Likely Plagiarism</span>',
+        "possibly_similar": '<span class="badge badge-possible">Possibly Similar</span>',
+        "no_strong_evidence": '<span class="badge badge-none">No Strong Evidence</span>',
     }
-    return mapping.get(risk, f'<span class="badge badge-none">{risk}</span>')
+    return mapping.get(risk, f'<span class="badge badge-none">{html.escape(str(risk))}</span>')
+
+
+def highlight_exact_span(full_text: str, span_text: str | None, fallback_terms: list[str] | None = None) -> str:
+    """Highlight only the exact matched span inside a longer passage, safely HTML-escaped."""
+    text = full_text or ""
+    if span_text and span_text != text:
+        idx = text.find(span_text)
+        if idx != -1:
+            before = html.escape(text[:idx])
+            hit = html.escape(text[idx : idx + len(span_text)])
+            after = html.escape(text[idx + len(span_text) :])
+            return f'{before}<mark class="term-hit">{hit}</mark>{after}'
+
+    escaped = html.escape(text)
+    if fallback_terms:
+        clean_terms = sorted({re.escape(t) for t in fallback_terms if len(t) >= 4}, key=len, reverse=True)
+        if clean_terms:
+            pattern = re.compile(r"\b(" + "|".join(clean_terms[:20]) + r"[a-z]*)\b", re.IGNORECASE)
+            return pattern.sub(r'<mark class="term-hit">\1</mark>', escaped)
+    return escaped
+
+
+def build_markdown_report(report: dict) -> str:
+    """Generate a clean human-readable Markdown summary report for download."""
+    summary = report.get("summary", {})
+    lines = [
+        "# Explainable Semantic Plagiarism Detection Report",
+        "",
+        f"- **Submitted Document:** {report.get('filename', 'Unknown')}",
+    ]
+    if report.get("reference_filename"):
+        lines.append(f"- **Reference Document:** {report.get('reference_filename')}")
+    lines.extend([
+        f"- **Status:** {report.get('status', 'completed')}",
+        f"- **Detection Method:** {summary.get('detection_method', 'hybrid_minilm')} ({summary.get('model_name', 'all-MiniLM-L6-v2')})",
+        f"- **Hybrid Weight (alpha):** {summary.get('alpha', 0.60)}",
+        f"- **Detection Threshold:** {float(summary.get('threshold', 0.50)) * 100:.1f}%",
+        f"- **Overall Risk:** {summary.get('overall_risk', 'no_strong_evidence')}",
+        f"- **Total Sentences / Passages:** {summary.get('total_passages', 0)}",
+        f"- **Sources Found / Retrieved:** {summary.get('sources_found', 0)} / {summary.get('sources_retrieved', 0)}",
+        f"- **Flagged Matches:** {summary.get('suspicious_matches', 0)}",
+        f"- **Peak Similarity:** {float(summary.get('highest_similarity', 0.0)) * 100:.1f}%",
+        "",
+        "## Flagged Passages",
+        "",
+    ])
+    matches = report.get("matches", [])
+    if not matches:
+        lines.append("No passages exceeded the detection threshold.")
+    for idx, match in enumerate(matches, start=1):
+        sim = match.get("similarity", {})
+        src = match.get("source", {})
+        det = match.get("detection", {})
+        lines.extend([
+            f"### Match #{idx} — {match.get('risk')} ({match.get('match_type')})",
+            f"- **Page:** {match.get('page') or 'N/A'}",
+            f"- **Source:** {src.get('title', 'Unknown')} ({src.get('url') or 'Local Reference'})",
+            f"- **Lexical (TF-IDF):** {sim.get('tfidf', 0) * 100:.1f}% | "
+            f"**Semantic (SBERT):** {sim.get('sbert', 0) * 100:.1f}% | "
+            f"**Hybrid:** {sim.get('combined', 0) * 100:.1f}% | "
+            f"**Threshold:** {det.get('threshold', summary.get('threshold', 0.5)) * 100:.1f}%",
+            f"- **Submitted Passage:** {match.get('submitted_passage')}",
+            f"- **Matched Source Passage:** {match.get('matched_passage')}",
+            f"- **Explanation:** {match.get('explanation')}",
+            "",
+        ])
+    return "\n".join(lines)
 
 
 # -------------------------------------------------------------
-# Sidebar: System Diagnostics & Control Panel
+# Sidebar: Diagnostics & Configurable Detection Parameters
 # -------------------------------------------------------------
+health, health_err = request_backend("GET", "/api/health")
+defaults = (health or {}).get("defaults", {})
+
 with st.sidebar:
-    st.markdown("### ⚡ System Diagnostics")
-    health, health_err = get_health()
-
+    st.markdown("### System Status")
     if health_err:
         st.error("Backend Server Offline")
         st.caption(health_err)
         st.code("PYTHONPATH=. .venv/bin/python backend/app.py", language="bash")
     else:
-        st.success(f"Backend Server Online (`{health.get('status', 'healthy')}`)")
-        c1, c2 = st.columns(2)
-        c1.markdown(f"**Database:** {'✅ Ready' if health.get('database') == 'ok' else '⚠️ Error'}")
-        c2.markdown(f"**SBERT:** {'✅ Loaded' if health.get('sbert_available') else '❌ Missing'}")
-        
-        tavily_ok = health.get("tavily_configured", False)
-        firecrawl_ok = health.get("firecrawl_configured", False)
-        
-        st.markdown(f"**Tavily Web Search:** {'✅ Configured' if tavily_ok else '⚠️ Key Needed'}")
-        st.markdown(f"**Firecrawl Retrieval:** {'✅ Configured' if firecrawl_ok else '⚠️ Key Needed'}")
+        st.success(f"Backend Online (`{health.get('status', 'healthy')}`)")
+        models_info = health.get("models", {})
+        st.caption(
+            f"Database: {'Ready' if health.get('database') == 'ok' else 'Error'} | "
+            f"MiniLM: {'Ready' if models_info.get('all-MiniLM-L6-v2') else 'Not cached'} | "
+            f"MPNet: {'Ready' if models_info.get('all-mpnet-base-v2') else 'Not cached'}"
+        )
+        st.caption(
+            f"Tavily Search: {'Configured' if health.get('tavily_configured') else 'Key Needed'} | "
+            f"Firecrawl Scrape: {'Configured' if health.get('firecrawl_configured') else 'Key Needed'}"
+        )
 
     st.divider()
-    st.markdown("### ⚙️ Engine Parameters")
-    st.markdown("""
-    - **Semantic Weight:** `60% (SBERT)`
-    - **Lexical Weight:** `40% (TF-IDF)`
-    - **Embedding Model:** `all-MiniLM-L6-v2`
-    - **URL Deduplication:** `Canonical Normalization`
-    """)
+    st.markdown("### Detection Settings")
+    supported_methods = defaults.get("supported_methods", list(METHOD_LABELS.keys()))
+    default_method = defaults.get("detection_method", "hybrid_minilm")
+    method_idx = supported_methods.index(default_method) if default_method in supported_methods else 0
 
-    with st.expander("🔑 API Key Configuration"):
-        st.markdown("""
-        To enable real-time web source discovery & crawling, create a `.env` file in the project folder:
-        ```ini
-        TAVILY_API_KEY=tvly-xxxxxxxxxxxx
-        FIRECRAWL_API_KEY=fc-xxxxxxxxxxxx
-        TAVILY_SEARCH_DEPTH=advanced
-        ```
-        Then restart the Flask backend server.
-        """)
-
-    st.divider()
-    st.caption("Explainable Semantic Plagiarism Detection v2.0")
-
-
-# -------------------------------------------------------------
-# Hero Banner
-# -------------------------------------------------------------
-st.markdown("""
-<div class="hero-banner">
-    <div class="hero-title">🔍 Explainable Semantic Plagiarism Detection</div>
-    <div class="hero-subtitle">
-        Analyze single student documents (<b>PDF</b>, <b>DOCX</b>, <b>TXT</b>) against public web sources via <b>Tavily</b> & <b>Firecrawl</b>, 
-        evaluating dual-layer lexical (<b>TF-IDF</b>) and semantic (<b>SBERT</b>) similarity with transparent evidence.
-    </div>
-    <div class="hero-disclaimer">ℹ️ Automated research risk assessment prototype for scholarly review.</div>
-</div>
-""", unsafe_allow_html=True)
-
-
-# -------------------------------------------------------------
-# Document Upload Section
-# -------------------------------------------------------------
-col_upload, col_sample = st.columns([3, 1])
-
-with col_upload:
-    uploaded_file = st.file_uploader(
-        "Upload a document for plagiarism analysis",
-        type=["pdf", "docx", "txt"],
-        help="Upload a single document (.pdf, .docx, .txt). Maximum size: 10MB.",
-        label_visibility="collapsed",
+    selected_method = st.selectbox(
+        "Similarity Approach",
+        options=supported_methods,
+        index=method_idx,
+        format_func=lambda m: METHOD_LABELS.get(m, m),
     )
 
+    if selected_method.startswith("hybrid_"):
+        selected_alpha = st.slider(
+            "Semantic Weight (α in H = α·M + (1−α)·L)",
+            min_value=0.0,
+            max_value=1.0,
+            value=float(defaults.get("alpha", 0.60)),
+            step=0.05,
+        )
+    elif selected_method == "tfidf_only":
+        selected_alpha = 0.0
+        st.caption("Lexical-only mode active (α = 0.00).")
+    else:
+        selected_alpha = 1.0
+        st.caption("Semantic-only mode active (α = 1.00).")
+
+    selected_threshold = st.slider(
+        "Detection Threshold",
+        min_value=0.25,
+        max_value=0.90,
+        value=float(defaults.get("threshold", 0.50)),
+        step=0.05,
+    )
+
+    with st.expander("API Key Setup (.env)"):
+        st.code("TAVILY_API_KEY=\nFIRECRAWL_API_KEY=", language="ini")
+
+
+# -------------------------------------------------------------
+# Hero Header & Document Upload
+# -------------------------------------------------------------
+st.markdown(
+    """
+    <div class="hero-banner">
+        <div class="hero-title">🔍 Explainable Semantic Plagiarism Detection</div>
+        <div>
+            Compare a submitted document (<b>PDF</b>, <b>DOCX</b>, or <b>TXT</b>, max 10 MB) against public web sources
+            or an optional local reference document using dual lexical (<b>TF-IDF</b>) and semantic (<b>Sentence-BERT</b>) analysis
+            with transparent scoring and passage-level explanations.
+        </div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+comparison_mode = st.radio(
+    "Analysis Mode",
+    options=["Web Source Discovery (One Document)", "Compare Against Local Reference Document (Two Documents)"],
+    horizontal=True,
+)
+
+col_up, col_sample = st.columns([3, 1])
+with col_up:
+    uploaded_file = st.file_uploader(
+        "Upload Submitted Document (PDF, DOCX, TXT — Max 10 MB)",
+        type=["pdf", "docx", "txt"],
+    )
 with col_sample:
-    use_sample = st.button("📄 Load Sample PDF (`test.pdf`)", use_container_width=True)
+    st.markdown("<br>", unsafe_allow_html=True)
+    use_sample = st.button("Load Sample (`test.pdf`)", use_container_width=True)
 
-# Prepare document payload
-file_name = None
-file_bytes = None
-file_type = None
+reference_file = None
+if comparison_mode.startswith("Compare Against"):
+    reference_file = st.file_uploader(
+        "Upload Reference Source Document (PDF, DOCX, TXT)",
+        type=["pdf", "docx", "txt"],
+        key="reference_doc",
+    )
 
+file_name, file_bytes, file_type = None, None, None
 if use_sample and SAMPLE_FILE.exists():
     file_name = "test.pdf"
     file_bytes = SAMPLE_FILE.read_bytes()
@@ -310,243 +312,312 @@ elif uploaded_file:
     file_name = uploaded_file.name
     file_bytes = uploaded_file.getvalue()
     file_type = uploaded_file.type or "application/octet-stream"
-    st.success(f"Selected: **{file_name}** ({len(file_bytes) / 1024:.1f} KB)")
+    st.success(f"Ready: **{file_name}** ({len(file_bytes) / 1024:.1f} KB)")
 
+current_doc_sha256 = hashlib.sha256(file_bytes).hexdigest() if file_bytes else None
+if current_doc_sha256 and st.session_state.get("active_doc_sha256") != current_doc_sha256:
+    st.session_state["active_doc_sha256"] = current_doc_sha256
+    if not st.session_state.get("inspected_from_history"):
+        st.session_state.pop("latest_report", None)
 
-# -------------------------------------------------------------
-# Execution & Interactive Progress Bar
-# -------------------------------------------------------------
-if file_bytes and file_name:
-    if st.button("🚀 Analyze Document", type="primary", use_container_width=True):
-        progress_bar = st.progress(0, text="Initializing document analysis…")
-        status_text = st.empty()
-        
-        # Step 1: Text extraction
-        progress_bar.progress(15, text="📄 Step 1/5: Extracting and normalizing document text…")
-        time.sleep(0.3)
-        
-        # Step 2: Passage selection
-        progress_bar.progress(35, text="🎯 Step 2/5: Selecting high-information passages and generating queries…")
-        time.sleep(0.3)
-        
-        # Step 3: Web search via Tavily
-        progress_bar.progress(55, text="🌐 Step 3/5: Discovering candidate web sources via Tavily API…")
-        time.sleep(0.3)
-        
-        # Step 4: Scraping via Firecrawl
-        progress_bar.progress(75, text="🕷️ Step 4/5: Retrieving clean page markdown via Firecrawl…")
-        time.sleep(0.3)
-        
-        # Step 5: Similarity computation
-        progress_bar.progress(90, text="🧠 Step 5/5: Computing TF-IDF & SBERT similarity matrices…")
-        
-        start_time = time.time()
-        payload, error = request_backend(
-            "POST",
-            "/api/analyze",
-            files={"document": (file_name, file_bytes, file_type)},
-        )
-        elapsed = time.time() - start_time
-        
-        if error:
-            progress_bar.empty()
-            st.error(f"❌ Analysis failed: {error}")
-            if "TAVILY_API_KEY" in error:
-                st.warning("👉 To run live web search, configure your `TAVILY_API_KEY` in `.env` or use the automated test suite.")
+can_analyze = bool(file_bytes and file_name) and (
+    comparison_mode.startswith("Web") or reference_file is not None
+)
+
+if can_analyze and st.button("🚀 Run Plagiarism Analysis", type="primary", use_container_width=True):
+    st.session_state.pop("latest_report", None)
+    st.session_state["inspected_from_history"] = False
+    with st.status("Running plagiarism analysis…", expanded=True) as status_box:
+        st.write("Computing document SHA-256, extracting text, and building multi-granularity spans…")
+        if comparison_mode.startswith("Web"):
+            st.write("Discovering web & academic sources (with SQLite cache) and aligning passages…")
         else:
-            progress_bar.progress(100, text=f"✅ Analysis completed in {elapsed:.1f} seconds!")
-            time.sleep(0.6)
-            progress_bar.empty()
+            st.write("Comparing multi-granularity spans against reference document…")
+
+        files_payload = {"document": (file_name, file_bytes, file_type)}
+        if reference_file is not None:
+            files_payload["reference_document"] = (
+                reference_file.name,
+                reference_file.getvalue(),
+                reference_file.type or "application/octet-stream",
+            )
+
+        form_data = {
+            "detection_method": selected_method,
+            "alpha": str(selected_alpha),
+            "threshold": str(selected_threshold),
+        }
+
+        start = time.time()
+        payload, error = request_backend("POST", "/api/analyze", files=files_payload, data=form_data)
+        elapsed = time.time() - start
+
+        if error:
+            status_box.update(label=f"Analysis failed ({elapsed:.1f}s)", state="error")
+            st.error(error)
+        else:
+            status_box.update(label=f"Analysis complete in {elapsed:.1f}s", state="complete")
             st.session_state["latest_report"] = payload
             st.session_state.pop("history", None)
 
 
 # -------------------------------------------------------------
-# Results Dashboard Presentation
+# Results Presentation
 # -------------------------------------------------------------
 if "latest_report" in st.session_state:
     report = st.session_state["latest_report"]
     summary = report.get("summary", {})
     matches = report.get("matches", [])
     all_comparisons = report.get("all_comparisons", [])
+    doc_sentences = report.get("document_sentences", [])
     sources = report.get("sources", [])
     warnings = report.get("warnings", [])
 
-    st.markdown("---")
-    st.markdown(f"### 📊 Analysis Report: `{report.get('filename')}`")
-    st.caption(f"Status: **{report.get('status')}** · Total Sentences: **{summary.get('total_passages', 0)}**")
+    st.divider()
+    st.markdown(f"### 📊 Analysis Summary: `{report.get('filename')}`")
+    doc_sha = report.get("document_sha256") or ""
+    st.caption(
+        f"Analysis ID: **#{report.get('analysis_id', 'N/A')}** | "
+        f"SHA-256: `{doc_sha[:12]}…` | "
+        f"Method: **{METHOD_LABELS.get(summary.get('detection_method', ''), summary.get('detection_method', 'hybrid_minilm'))}** | "
+        f"α = **{summary.get('alpha', 0.60)}** | "
+        f"Threshold = **{float(summary.get('threshold', 0.50)) * 100:.1f}%**"
+    )
 
-    # Display warnings if any
     for w in warnings:
-        st.warning(f"⚠️ {w}")
+        st.warning(w)
 
-    # Top KPI Metrics Cards
-    kpi1, kpi2, kpi3, kpi4, kpi5 = st.columns(5)
-    kpi1.metric("Passages", summary.get("total_passages", 0))
-    kpi2.metric("Sources Found", summary.get("sources_found", 0))
-    kpi3.metric("Pages Scraped", summary.get("sources_retrieved", 0))
-    kpi4.metric("Suspicious Matches", summary.get("suspicious_matches", 0))
-    
-    highest_sim = summary.get("highest_similarity", 0.0)
-    kpi5.metric("Peak Similarity", f"{highest_sim * 100:.1f}%")
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Sources Discovered", summary.get("sources_found", 0))
+    k2.metric("Sources Fetched", summary.get("sources_fetched", summary.get("sources_retrieved", 0)))
+    k3.metric("Readable Sources", summary.get("sources_readable", summary.get("sources_retrieved", 0)))
+    k4.metric("Unique Source Docs", summary.get("unique_source_documents", 0))
 
-    overall_risk = summary.get("overall_risk", "no_strong_evidence")
-    st.markdown(f"**Overall Assessment:** {format_risk_badge(overall_risk)}", unsafe_allow_html=True)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Candidate Matches", summary.get("candidate_matches", summary.get("suspicious_matches", 0)))
+    m2.metric("Aligned Passages", summary.get("confirmed_aligned_passages", summary.get("suspicious_matches", 0)))
+    highest_sim = float(summary.get("highest_similarity", 0.0))
+    m3.metric("Peak Similarity", f"{highest_sim * 100:.1f}%")
+    tel = report.get("telemetry", {})
+    m4.metric(
+        "Queries / Providers",
+        f"{len(tel.get('queries_generated', []))} / {len(tel.get('providers_used', [])) or 1}",
+    )
 
-    # Dashboard Tabs
-    tab_matches, tab_sources, tab_chart, tab_export = st.tabs([
-        f"🎯 Evaluated Matches ({len(matches)})",
-        f"🌐 Web Sources ({len(sources)})",
-        "📈 Similarity Distribution",
-        "📄 Export Report",
+    st.markdown(f"**Overall Assessment:** {format_risk_badge(summary.get('overall_risk', 'no_strong_evidence'))}", unsafe_allow_html=True)
+
+    tab_matches, tab_doc, tab_sources, tab_eval, tab_export = st.tabs([
+        f"🎯 Passage Matches ({len(matches)})",
+        "🖍️ Highlighted Document",
+        f"🌐 Sources ({len(sources)})",
+        "📈 Benchmark Metrics (PAN 2013)",
+        "📥 Download Report",
     ])
 
     with tab_matches:
         if not matches:
             st.info(
-                f"ℹ️ **No passages exceeded the provisional suspicion threshold (50.0% combined score).** "
-                f"The highest similarity detected across all retrieved web sources was **{highest_sim * 100:.1f}%**. "
-                "You can inspect all evaluated candidate pairs below."
+                f"No passages exceeded the detection threshold ({float(summary.get('threshold', 0.50)) * 100:.1f}%). "
+                f"Peak similarity observed: {highest_sim * 100:.1f}%."
             )
 
-        show_all = st.checkbox("Show all evaluated passage comparisons (including below-threshold candidates)", value=(len(matches) == 0))
-        display_list = all_comparisons if show_all else matches
+        show_all = st.checkbox(
+            "Show all evaluated candidates (including below-threshold & negation hard-negatives)",
+            value=(len(matches) == 0 and bool(all_comparisons)),
+        )
+        display_list = all_comparisons if (show_all and all_comparisons) else matches
 
         if not display_list:
-            st.write("No candidate comparisons available for display.")
+            st.write("No candidate comparisons available.")
         else:
-            fc1, fc2 = st.columns([2, 2])
-            with fc1:
-                risk_filter = st.multiselect(
-                    "Filter Risk Level",
-                    options=["highly_suspicious", "likely_plagiarism", "possibly_similar", "no_strong_evidence"],
-                    default=["highly_suspicious", "likely_plagiarism", "possibly_similar", "no_strong_evidence"] if show_all else ["highly_suspicious", "likely_plagiarism", "possibly_similar"],
-                )
-            with fc2:
-                search_kw = st.text_input("Search passages by keyword", placeholder="Filter by text...")
-
-            filtered = [
-                m for m in display_list
-                if (not risk_filter or m.get("risk") in risk_filter)
-                and (not search_kw or search_kw.lower() in m.get("submitted_passage", "").lower() or search_kw.lower() in m.get("matched_passage", "").lower())
-            ]
-
-            st.caption(f"Displaying **{len(filtered)}** of {len(display_list)} candidate comparisons")
-
-            for idx, match in enumerate(filtered, start=1):
+            for idx, match in enumerate(display_list, start=1):
                 risk = match.get("risk", "no_strong_evidence")
                 mtype = match.get("match_type", "low_similarity")
+                plevel = match.get("paraphrase_level", "")
                 sim = match.get("similarity", {})
+                det = match.get("detection", {})
                 source = match.get("source", {})
+                terms = match.get("matched_terms", [])
 
-                with st.expander(f"Candidate #{idx}: {risk.replace('_', ' ').title()} — {mtype} (Combined: {sim.get('combined', 0)*100:.1f}%)", expanded=(idx <= 2)):
-                    # Header badges
+                header = (
+                    f"Match #{idx}: {risk.replace('_', ' ').title()} | {mtype} "
+                    f"(Hybrid: {sim.get('combined', 0) * 100:.1f}% vs Threshold: {det.get('threshold', summary.get('threshold', 0.5)) * 100:.1f}%)"
+                )
+                with st.expander(header, expanded=(idx <= 2)):
                     hb1, hb2 = st.columns([2, 1])
                     with hb1:
-                        st.markdown(f"{format_risk_badge(risk)} &nbsp; <span class=\"badge-type\">{mtype}</span>", unsafe_allow_html=True)
+                        st.markdown(
+                            f"{format_risk_badge(risk)} &nbsp; "
+                            f'<span class="badge-type">{html.escape(mtype)}</span> &nbsp; '
+                            f'<span class="badge-type">{html.escape(plevel)}</span>',
+                            unsafe_allow_html=True,
+                        )
                     with hb2:
                         if source.get("url"):
-                            st.markdown(f"**Source:** [{source.get('title', 'Web Article')}]({source.get('url')})")
+                            st.markdown(f"**Source:** [{source.get('title', 'Source')}]({source.get('url')})")
                         else:
-                            st.markdown(f"**Source:** {source.get('title', 'Unknown Source')}")
+                            st.markdown(f"**Source:** {source.get('title', 'Local Reference')}")
 
-                    # Horizontal Similarity Progress Meters
-                    m_s1, m_s2, m_s3 = st.columns(3)
-                    with m_s1:
-                        st.caption(f"Lexical (TF-IDF): **{sim.get('tfidf', 0)*100:.1f}%**")
-                        st.progress(float(min(1.0, max(0.0, sim.get("tfidf", 0.0)))))
-                    with m_s2:
-                        st.caption(f"Semantic (SBERT): **{sim.get('sbert', 0)*100:.1f}%**")
-                        st.progress(float(min(1.0, max(0.0, sim.get("sbert", 0.0)))))
-                    with m_s3:
-                        st.caption(f"Combined Score: **{sim.get('combined', 0)*100:.1f}%**")
-                        st.progress(float(min(1.0, max(0.0, sim.get("combined", 0.0)))))
+                    s1, s2, s3, s4, s5 = st.columns(5)
+                    s1.metric("Lexical (TF-IDF)", f"{sim.get('tfidf', 0) * 100:.1f}%")
+                    s2.metric("Containment", f"{sim.get('containment', 0) * 100:.1f}%")
+                    s3.metric("Semantic (SBERT)", f"{sim.get('sbert', 0) * 100:.1f}%")
+                    s4.metric("Hybrid Score (H)", f"{sim.get('combined', 0) * 100:.1f}%")
+                    s5.metric("Threshold", f"{det.get('threshold', summary.get('threshold', 0.5)) * 100:.1f}%")
 
-                    # Side-by-side comparison
-                    pc1, pc2 = st.columns(2)
-                    with pc1:
-                        st.markdown('<div class="passage-title">📝 Submitted Student Passage</div>', unsafe_allow_html=True)
-                        st.markdown(f'<div class="passage-body">{match.get("submitted_passage")}</div>', unsafe_allow_html=True)
-                        if match.get("page"):
-                            st.caption(f"Document Page: {match.get('page')}")
-                    with pc2:
-                        st.markdown('<div class="passage-title">🌐 Matched Web Source Passage</div>', unsafe_allow_html=True)
-                        st.markdown(f'<div class="passage-body source-body">{match.get("matched_passage")}</div>', unsafe_allow_html=True)
+                    p1, p2 = st.columns(2)
+                    with p1:
+                        offset_note = (
+                            f" · Chars {match.get('char_start')}–{match.get('char_end')}"
+                            if match.get("char_start") is not None
+                            else ""
+                        )
+                        merged_note = (
+                            f" · Merged {match.get('merged_window_count')} windows"
+                            if (match.get("merged_window_count") or 1) > 1
+                            else ""
+                        )
+                        st.caption(f"Submitted Passage (Page {match.get('page') or 'N/A'}{offset_note}{merged_note})")
+                        st.markdown(
+                            f'<div class="passage-box">{highlight_exact_span(match.get("submitted_passage", ""), match.get("matched_span_text"), terms)}</div>',
+                            unsafe_allow_html=True,
+                        )
+                    with p2:
+                        st.caption("Matched Source Passage")
+                        st.markdown(
+                            f'<div class="passage-box source-box">{highlight_exact_span(match.get("matched_passage", ""), None, terms)}</div>',
+                            unsafe_allow_html=True,
+                        )
 
-                    # Explainability Reasoning Callout
-                    st.markdown(f'<div class="explanation-callout">💡 <b>Explanation:</b> {match.get("explanation")}</div>', unsafe_allow_html=True)
+                    st.info(f"**Why flagged / decision:** {match.get('explanation')}")
+
+    with tab_doc:
+        if not doc_sentences:
+            st.info("Document sentence map is available for newly analyzed documents.")
+        else:
+            st.caption("Passages flagged above threshold are highlighted inline by risk level.")
+            pages_grouped: dict[int, list[str]] = {}
+            for item in doc_sentences:
+                page = int(item.get("page_number") or 1)
+                escaped_sent = html.escape(item.get("text", ""))
+                if item.get("flagged"):
+                    risk = item.get("risk", "possibly_similar")
+                    cls = {
+                        "highly_suspicious": "doc-highlight-high",
+                        "likely_plagiarism": "doc-highlight-likely",
+                    }.get(risk, "doc-highlight-possible")
+                    score_pct = float(item.get("combined_score", 0.0)) * 100
+                    src_name = html.escape(str(item.get("source_title") or "Source"))
+                    rendered = f'<span class="{cls}" title="Score: {score_pct:.1f}% | {src_name}">{escaped_sent} <b>[{score_pct:.0f}%]</b></span>'
+                else:
+                    rendered = escaped_sent
+                pages_grouped.setdefault(page, []).append(rendered)
+
+            for page_num, chunks in sorted(pages_grouped.items()):
+                st.markdown(f"**Page {page_num}**")
+                st.markdown(
+                    f'<div class="passage-box">{" ".join(chunks)}</div>',
+                    unsafe_allow_html=True,
+                )
 
     with tab_sources:
         if not sources:
-            st.info("No sources retrieved.")
+            st.info("No external sources retrieved.")
         else:
-            src_list = []
-            for s in sources:
-                src_list.append({
+            df_sources = pd.DataFrame([
+                {
                     "Source Title": s.get("title"),
-                    "URL": s.get("url"),
-                    "Scrape Status": s.get("retrieval_status"),
-                    "Relevance Score": f"{float(s.get('search_score', 0))*100:.1f}%",
-                    "Notes": s.get("error") or "Clean text retrieved",
-                })
-            st.dataframe(pd.DataFrame(src_list), use_container_width=True)
+                    "URL": s.get("url") or "Local File",
+                    "Status": s.get("retrieval_status"),
+                    "Relevance": f"{float(s.get('search_score', 0)) * 100:.1f}%",
+                    "Notes": s.get("error") or "Extracted cleanly",
+                }
+                for s in sources
+            ])
+            st.dataframe(df_sources, use_container_width=True)
 
-    with tab_chart:
-        target_chart_data = matches if matches else all_comparisons[:15]
-        if target_chart_data:
-            chart_rows = []
-            for i, m in enumerate(target_chart_data, 1):
-                sim = m.get("similarity", {})
-                chart_rows.append({"Passage": f"P{i}", "Metric": "TF-IDF (Lexical)", "Score (%)": round(sim.get("tfidf", 0) * 100, 1)})
-                chart_rows.append({"Passage": f"P{i}", "Metric": "SBERT (Semantic)", "Score (%)": round(sim.get("sbert", 0) * 100, 1)})
-                chart_rows.append({"Passage": f"P{i}", "Metric": "Combined Score", "Score (%)": round(sim.get("combined", 0) * 100, 1)})
-            df_plot = pd.DataFrame(chart_rows)
-            st.bar_chart(df_plot, x="Passage", y="Score (%)", color="Metric", use_container_width=True)
+    with tab_eval:
+        if not EVAL_REPORT_PATH.is_file():
+            st.info("Run `PYTHONPATH=. .venv/bin/python evaluation/evaluate.py` to generate PAN 2013 benchmark results.")
         else:
-            st.info("No comparisons available for plotting.")
+            eval_data = json.loads(EVAL_REPORT_PATH.read_text(encoding="utf-8"))
+            ds = eval_data.get("dataset", {})
+            st.caption(
+                f"Dataset: **{ds.get('name')}** | Validation pairs: **{ds.get('validation_pair_count')}** | "
+                f"Held-out Test pairs: **{ds.get('test_pair_count')}**"
+            )
+            rows = []
+            for m_key, m_val in eval_data.get("approaches", {}).items():
+                tm = m_val["test_metrics"]
+                tv = m_val["tuned_on_validation"]
+                cm = tm["confusion_matrix"]
+                rows.append({
+                    "Approach": METHOD_LABELS.get(m_key, m_key),
+                    "Tuned α": tv["alpha"],
+                    "Threshold": tv["threshold"],
+                    "Accuracy": f"{tm['accuracy'] * 100:.2f}%",
+                    "Precision": f"{tm['precision'] * 100:.2f}%",
+                    "Recall": f"{tm['recall'] * 100:.2f}%",
+                    "F1-Score": f"{tm['f1_score'] * 100:.2f}%",
+                    "TP / FP / TN / FN": f"{cm['tp']} / {cm['fp']} / {cm['tn']} / {cm['fn']}",
+                })
+            st.dataframe(pd.DataFrame(rows), use_container_width=True)
+
+            hn_data = eval_data.get("hard_negatives", {})
+            if hn_data:
+                st.markdown("#### Hard-Negative False Positive Behaviour (Ablation)")
+                hn_rows = []
+                for m_key, hv in hn_data.items():
+                    hn_rows.append({
+                        "Approach": METHOD_LABELS.get(m_key, m_key),
+                        "Hard-Negatives Tested": hv["total_hard_negatives"],
+                        "FPR Without Guard": f"{hv['without_polarity_guard']['false_positive_rate'] * 100:.1f}% ({hv['without_polarity_guard']['false_positives']} FP)",
+                        "FPR With Polarity Guard": f"{hv['with_polarity_guard']['false_positive_rate'] * 100:.1f}% ({hv['with_polarity_guard']['false_positives']} FP)",
+                    })
+                st.dataframe(pd.DataFrame(hn_rows), use_container_width=True)
 
     with tab_export:
-        st.markdown("#### 💾 Export Analysis Artifacts")
-        st.download_button(
-            "📥 Download Full Evidence Report (JSON)",
+        md_text = build_markdown_report(report)
+        c_dl1, c_dl2 = st.columns(2)
+        c_dl1.download_button(
+            "📥 Download Summary Report (.md)",
+            data=md_text,
+            file_name=f"plagiarism_report_{int(time.time())}.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+        c_dl2.download_button(
+            "📥 Download Full Evidence JSON (.json)",
             data=json.dumps(report, indent=2),
             file_name=f"plagiarism_evidence_{int(time.time())}.json",
             mime="application/json",
             use_container_width=True,
         )
-        st.json(report)
+        st.markdown(md_text)
 
 
 # -------------------------------------------------------------
-# Section: Analysis History & Clear History Controls
+# Analysis History Section
 # -------------------------------------------------------------
-st.markdown("---")
-h_top_col1, h_top_col2, h_top_col3 = st.columns([3, 1, 1])
-
-with h_top_col1:
+st.divider()
+h1, h2, h3 = st.columns([3, 1, 1])
+with h1:
     st.markdown("### 📚 Analysis History")
-    st.caption("Inspect, reload, or manage past plagiarism analyses persisted in the local SQLite database.")
-
-with h_top_col2:
-    if st.button("🔄 Refresh History", use_container_width=True):
+with h2:
+    if st.button("🔄 Refresh", use_container_width=True):
         st.session_state.pop("history", None)
-
-with h_top_col3:
-    # Clear history button with confirmation popover/modal
-    with st.popover("🗑️ Clear All History", use_container_width=True):
-        st.markdown("⚠️ **Are you sure you want to clear all history?**")
-        st.caption("This will delete all stored document analyses, matched passages, and source records from SQLite.")
+with h3:
+    with st.popover("🗑️ Clear History", use_container_width=True):
+        st.warning("Delete all saved analysis records from SQLite?")
         if st.button("Confirm Delete All", type="primary", use_container_width=True):
-            del_payload, del_err = request_backend("DELETE", "/api/history")
+            _, del_err = request_backend("DELETE", "/api/history")
             if del_err:
                 st.error(del_err)
             else:
-                st.success("All analysis history has been cleared!")
                 st.session_state.pop("history", None)
                 st.session_state.pop("latest_report", None)
                 st.rerun()
 
-# Load history
 if "history" not in st.session_state:
     hist_payload, hist_err = request_backend("GET", "/api/history")
     if hist_err:
@@ -555,30 +626,27 @@ if "history" not in st.session_state:
         st.session_state["history"] = hist_payload.get("analyses", [])
 
 history_list = st.session_state.get("history", [])
-
 if not history_list:
     st.info("No saved document analyses in history.")
 else:
     for item in history_list:
-        with st.container():
-            col_id, col_name, col_risk, col_inspect, col_del = st.columns([1, 4, 3, 2, 1])
-            col_id.markdown(f"**#{item.get('id')}**")
-            col_name.markdown(f"📄 **{item.get('filename') or item.get('submitted_document')}**")
-            col_risk.markdown(f"{format_risk_badge(item.get('overall_risk', 'no_strong_evidence'))}", unsafe_allow_html=True)
-            
-            if col_inspect.button(f"Inspect #{item.get('id')}", key=f"inspect_{item.get('id')}", use_container_width=True):
-                with st.spinner("Fetching analysis record…"):
-                    detail_res, detail_err = request_backend("GET", f"/api/history/{item.get('id')}")
-                    if detail_err:
-                        st.error(detail_err)
-                    elif detail_res.get("analysis"):
-                        st.session_state["latest_report"] = detail_res["analysis"]
-                        st.rerun()
-                        
-            if col_del.button("🗑️", key=f"del_{item.get('id')}", help=f"Delete analysis #{item.get('id')}"):
-                _, err = request_backend("DELETE", f"/api/history/{item.get('id')}")
-                if err:
-                    st.error(err)
-                else:
-                    st.session_state.pop("history", None)
-                    st.rerun()
+        c_id, c_name, c_method, c_risk, c_btn, c_del = st.columns([1, 3, 2, 2, 2, 1])
+        c_id.markdown(f"**#{item.get('id')}**")
+        c_name.markdown(f"📄 **{item.get('filename') or item.get('submitted_document')}**")
+        c_method.caption(item.get("detection_method", "hybrid_minilm"))
+        c_risk.markdown(format_risk_badge(item.get("overall_risk", "no_strong_evidence")), unsafe_allow_html=True)
+        if c_btn.button("Inspect", key=f"inspect_{item.get('id')}", use_container_width=True):
+            detail_res, detail_err = request_backend("GET", f"/api/history/{item.get('id')}")
+            if detail_err:
+                st.error(detail_err)
+            elif detail_res.get("analysis"):
+                st.session_state["inspected_from_history"] = True
+                st.session_state["latest_report"] = detail_res["analysis"]
+                st.rerun()
+        if c_del.button("🗑️", key=f"del_{item.get('id')}", help=f"Delete #{item.get('id')}"):
+            _, err = request_backend("DELETE", f"/api/history/{item.get('id')}")
+            if err:
+                st.error(err)
+            else:
+                st.session_state.pop("history", None)
+                st.rerun()

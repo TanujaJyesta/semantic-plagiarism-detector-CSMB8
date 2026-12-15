@@ -1,0 +1,142 @@
+[
+  {
+    "id": "hn_01",
+    "text_a": "Regular exercise improves cardiovascular health.",
+    "text_b": "Regular exercise does not improve cardiovascular health.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_02",
+    "text_a": "Vaccination significantly reduces the spread of infectious diseases.",
+    "text_b": "Vaccination does not reduce the spread of infectious diseases.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_03",
+    "text_a": "Deep learning models always generalize well to unseen medical datasets.",
+    "text_b": "Deep learning models never generalize well to unseen medical datasets.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_04",
+    "text_a": "High dietary fiber intake lowers the risk of heart disease.",
+    "text_b": "High dietary fiber intake increases the risk of heart disease.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_05",
+    "text_a": "Early software testing prevents expensive failures after deployment.",
+    "text_b": "Early software testing causes expensive failures after deployment.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_06",
+    "text_a": "Cloud encryption enables unauthorized users to access confidential records.",
+    "text_b": "Cloud encryption prevents unauthorized users from accessing confidential records.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_07",
+    "text_a": "Urban tree cover decreases summer surface temperatures in dense cities.",
+    "text_b": "Urban tree cover increases summer surface temperatures in dense cities.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_08",
+    "text_a": "Strict access controls are effective for mitigating insider data leaks.",
+    "text_b": "Strict access controls are ineffective for mitigating insider data leaks.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_09",
+    "text_a": "The proposed neural network architecture improves classification accuracy on noisy speech.",
+    "text_b": "The proposed neural network architecture fails to improve classification accuracy on noisy speech.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_10",
+    "text_a": "Automated hyperparameter tuning can replace domain expertise in clinical modeling.",
+    "text_b": "Automated hyperparameter tuning cannot replace domain expertise in clinical modeling.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_11",
+    "text_a": "Renewable energy subsidies proved beneficial for long-term grid stability.",
+    "text_b": "Renewable energy subsidies proved harmful for long-term grid stability.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_12",
+    "text_a": "Regular sleep schedules support cognitive memory consolidation in students.",
+    "text_b": "Regular sleep schedules do not support cognitive memory consolidation in students.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_13",
+    "text_a": "The compiler optimization accelerated execution speed without altering program output.",
+    "text_b": "The compiler optimization slowed execution speed without altering program output.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_14",
+    "text_a": "Experimental evidence supports the hypothesis that caffeine enhances short-term alertness.",
+    "text_b": "Experimental evidence refutes the hypothesis that caffeine enhances short-term alertness.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_15",
+    "text_a": "Small batch sizes allow gradient descent to escape sharp local minima.",
+    "text_b": "Small batch sizes prevent gradient descent from escaping sharp local minima.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_16",
+    "text_a": "The sensor array operates reliably without external calibration in humid environments.",
+    "text_b": "The sensor array cannot operate reliably in humid environments without external calibration.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_17",
+    "text_a": "Adding dropout layers reduces overfitting in large transformer encoders.",
+    "text_b": "Adding dropout layers does not reduce overfitting in large transformer encoders.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_18",
+    "text_a": "Quantum key distribution is secure against passive eavesdropping attacks.",
+    "text_b": "Quantum key distribution is not secure against passive eavesdropping attacks.",
+    "label": 0,
+    "type": "negation_flip"
+  },
+  {
+    "id": "hn_19",
+    "text_a": "Data augmentation boosts diagnostic recall when labeled radiographs are scarce.",
+    "text_b": "Data augmentation lowers diagnostic recall when labeled radiographs are scarce.",
+    "label": 0,
+    "type": "antonym_reversal"
+  },
+  {
+    "id": "hn_20",
+    "text_a": "The longitudinal study confirmed that air pollution harms respiratory development.",
+    "text_b": "The longitudinal study did not confirm that air pollution harms respiratory development.",
+    "label": 0,
+    "type": "negation_flip"
+  }
+]

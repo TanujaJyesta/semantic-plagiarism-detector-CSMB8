@@ -48,8 +48,11 @@ def select_passages(
         selected.append(
             {
                 "passage_id": len(selected) + 1,
-                "position": sentence.get("sentence_id", len(selected) + 1),
+                "position": sentence.get("position", sentence.get("sentence_id", len(selected) + 1)),
                 "page": sentence.get("page_number", sentence.get("page", 1)),
+                "start_sentence_id": sentence.get("start_sentence_id", sentence.get("sentence_id", len(selected) + 1)),
+                "end_sentence_id": sentence.get("end_sentence_id", sentence.get("sentence_id", len(selected) + 1)),
+                "sentence_ids": sentence.get("sentence_ids", [sentence.get("sentence_id", len(selected) + 1)]),
                 "text": text,
             }
         )
@@ -67,8 +70,11 @@ def select_passages(
                 seen.add(canonical)
                 selected.append({
                     "passage_id": len(selected) + 1,
-                    "position": sentence.get("sentence_id", len(selected) + 1),
+                    "position": sentence.get("position", sentence.get("sentence_id", len(selected) + 1)),
                     "page": sentence.get("page_number", sentence.get("page", 1)),
+                    "start_sentence_id": sentence.get("start_sentence_id", sentence.get("sentence_id", len(selected) + 1)),
+                    "end_sentence_id": sentence.get("end_sentence_id", sentence.get("sentence_id", len(selected) + 1)),
+                    "sentence_ids": sentence.get("sentence_ids", [sentence.get("sentence_id", len(selected) + 1)]),
                     "text": text,
                 })
                 if len(selected) >= maximum:

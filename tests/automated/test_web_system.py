@@ -292,8 +292,9 @@ class ComprehensiveWebSystemTests(unittest.TestCase):
         self.assertIn("extracted body text", source.text)
 
         # Failure per URL does not crash
+        forbidden_candidate = SourceCandidate(url="https://example.com/forbidden-article", title="Forbidden Article", search_score=0.91)
         with patch("backend.services.web_content.requests.post", return_value=FakeResponse({"detail": "Forbidden"}, 403)):
-            failed_source = scrape_source(candidate, self.settings)
+            failed_source = scrape_source(forbidden_candidate, self.settings)
         self.assertFalse(failed_source.success)
         self.assertIn("403", failed_source.error)
 
@@ -503,7 +504,7 @@ class ComprehensiveWebSystemTests(unittest.TestCase):
             success=True,
             search_score=0.95,
         )
-        fake_sbert_matrix = np.array([[0.92, 0.40]])
+        fake_sbert_matrix = np.array([[0.92, 0.90, 0.40]])
 
         with patch("backend.services.plagiarism_pipeline.discover_sources", return_value=mock_candidates), \
              patch("backend.services.plagiarism_pipeline.retrieve_sources", return_value=[mock_web_source]), \
