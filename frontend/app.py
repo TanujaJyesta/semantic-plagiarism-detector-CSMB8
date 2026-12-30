@@ -8,11 +8,14 @@ import json
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 
 import pandas as pd
 import requests
 import streamlit as st
+
+from backend.services.highlighter import compute_aligned_highlight_spans, render_highlighted_html
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:5000").rstrip("/")
 REQUEST_TIMEOUT = int(os.getenv("FRONTEND_REQUEST_TIMEOUT", "180"))
@@ -103,9 +106,16 @@ st.markdown(THEME_SAFE_CSS, unsafe_allow_html=True)
 
 
 def request_backend(method: str, path: str, **kwargs):
-    """Send an HTTP request to Flask with user-friendly connection and error reporting."""
+    """Send an HTTP request to Flask with a unique per-session or user-provided history token."""
+    if "session_history_token" not in st.session_state:
+        st.session_state["session_history_token"] = f"sess-{uuid.uuid4().hex}"
+    headers = dict(kwargs.pop("headers", {}) or {})
+    token = (st.session_state.get("history_token") or "").strip() or st.session_state["session_history_token"]
+    headers["X-History-Token"] = token
     try:
-        response = requests.request(method, f"{BACKEND_URL}{path}", timeout=REQUEST_TIMEOUT, **kwargs)
+        response = requests.request(
+            method, f"{BACKEND_URL}{path}", headers=headers, timeout=REQUEST_TIMEOUT, **kwargs
+        )
     except requests.RequestException:
         return None, f"Unable to connect to backend at `{BACKEND_URL}`. Ensure Flask API is running."
 
@@ -129,24 +139,12 @@ def format_risk_badge(risk: str) -> str:
     return mapping.get(risk, f'<span class="badge badge-none">{html.escape(str(risk))}</span>')
 
 
-def highlight_exact_span(full_text: str, span_text: str | None, fallback_terms: list[str] | None = None) -> str:
-    """Highlight only the exact matched span inside a longer passage, safely HTML-escaped."""
-    text = full_text or ""
-    if span_text and span_text != text:
-        idx = text.find(span_text)
-        if idx != -1:
-            before = html.escape(text[:idx])
-            hit = html.escape(text[idx : idx + len(span_text)])
-            after = html.escape(text[idx + len(span_text) :])
-            return f'{before}<mark class="term-hit">{hit}</mark>{after}'
-
-    escaped = html.escape(text)
-    if fallback_terms:
-        clean_terms = sorted({re.escape(t) for t in fallback_terms if len(t) >= 4}, key=len, reverse=True)
-        if clean_terms:
-            pattern = re.compile(r"\b(" + "|".join(clean_terms[:20]) + r"[a-z]*)\b", re.IGNORECASE)
-            return pattern.sub(r'<mark class="term-hit">\1</mark>', escaped)
-    return escaped
+def highlight_passage_pair(submitted_text: str, source_text: str, precomputed_spans: dict | None = None) -> tuple[str, str]:
+    """Render alignment-based highlights consistently for both submitted and source passages."""
+    spans = precomputed_spans or compute_aligned_highlight_spans(submitted_text, source_text)
+    sub_html = render_highlighted_html(submitted_text, spans.get("submitted", []))
+    src_html = render_highlighted_html(source_text, spans.get("source", []))
+    return sub_html, src_html
 
 
 def build_markdown_report(report: dict) -> str:
@@ -211,15 +209,35 @@ with st.sidebar:
     else:
         st.success(f"Backend Online (`{health.get('status', 'healthy')}`)")
         models_info = health.get("models", {})
+        storage_label = (
+            "Cloud Persistent (Supabase)"
+            if health.get("persistent_history")
+            else "In-Memory Fallback (not persistent)"
+        )
         st.caption(
-            f"Database: {'Ready' if health.get('database') == 'ok' else 'Error'} | "
+            f"History: {storage_label} | "
             f"MiniLM: {'Ready' if models_info.get('all-MiniLM-L6-v2') else 'Not cached'} | "
             f"MPNet: {'Ready' if models_info.get('all-mpnet-base-v2') else 'Not cached'}"
         )
+        if not health.get("cloud_history_configured"):
+            st.warning(
+                "Cloud history credentials (`SUPABASE_URL`, `SUPABASE_KEY`) are not configured. "
+                "Using temporary in-memory history that clears on restart."
+            )
         st.caption(
             f"Tavily Search: {'Configured' if health.get('tavily_configured') else 'Key Needed'} | "
             f"Firecrawl Scrape: {'Configured' if health.get('firecrawl_configured') else 'Key Needed'}"
         )
+        with st.expander("Private History Access Key"):
+            user_token = st.text_input(
+                "Personal key (scopes your cloud history)",
+                value=st.session_state.get("history_token", ""),
+                type="password",
+                help="Enter the same private key after restart to view only your own cloud analysis history.",
+            )
+            if user_token != st.session_state.get("history_token", ""):
+                st.session_state["history_token"] = user_token
+                st.session_state.pop("history", None)
 
     st.divider()
     st.markdown("### Detection Settings")
@@ -330,7 +348,7 @@ if can_analyze and st.button("🚀 Run Plagiarism Analysis", type="primary", use
     with st.status("Running plagiarism analysis…", expanded=True) as status_box:
         st.write("Computing document SHA-256, extracting text, and building multi-granularity spans…")
         if comparison_mode.startswith("Web"):
-            st.write("Discovering web & academic sources (with SQLite cache) and aligning passages…")
+            st.write("Discovering web & academic sources (in-memory deduplication only) and aligning passages…")
         else:
             st.write("Comparing multi-granularity spans against reference document…")
 
@@ -465,6 +483,11 @@ if "latest_report" in st.session_state:
                     s4.metric("Hybrid Score (H)", f"{sim.get('combined', 0) * 100:.1f}%")
                     s5.metric("Threshold", f"{det.get('threshold', summary.get('threshold', 0.5)) * 100:.1f}%")
 
+                    sub_html, src_html = highlight_passage_pair(
+                        match.get("submitted_passage", ""),
+                        match.get("matched_passage", ""),
+                        match.get("highlight_spans"),
+                    )
                     p1, p2 = st.columns(2)
                     with p1:
                         offset_note = (
@@ -479,13 +502,13 @@ if "latest_report" in st.session_state:
                         )
                         st.caption(f"Submitted Passage (Page {match.get('page') or 'N/A'}{offset_note}{merged_note})")
                         st.markdown(
-                            f'<div class="passage-box">{highlight_exact_span(match.get("submitted_passage", ""), match.get("matched_span_text"), terms)}</div>',
+                            f'<div class="passage-box">{sub_html}</div>',
                             unsafe_allow_html=True,
                         )
                     with p2:
                         st.caption("Matched Source Passage")
                         st.markdown(
-                            f'<div class="passage-box source-box">{highlight_exact_span(match.get("matched_passage", ""), None, terms)}</div>',
+                            f'<div class="passage-box source-box">{src_html}</div>',
                             unsafe_allow_html=True,
                         )
 
@@ -499,7 +522,8 @@ if "latest_report" in st.session_state:
             pages_grouped: dict[int, list[str]] = {}
             for item in doc_sentences:
                 page = int(item.get("page_number") or 1)
-                escaped_sent = html.escape(item.get("text", ""))
+                raw_sent = item.get("text", "")
+                escaped_sent = html.escape(raw_sent)
                 if item.get("flagged"):
                     risk = item.get("risk", "possibly_similar")
                     cls = {
@@ -507,8 +531,17 @@ if "latest_report" in st.session_state:
                         "likely_plagiarism": "doc-highlight-likely",
                     }.get(risk, "doc-highlight-possible")
                     score_pct = float(item.get("combined_score", 0.0)) * 100
-                    src_name = html.escape(str(item.get("source_title") or "Source"))
-                    rendered = f'<span class="{cls}" title="Score: {score_pct:.1f}% | {src_name}">{escaped_sent} <b>[{score_pct:.0f}%]</b></span>'
+                    spans_list = []
+                    for sp in item.get("matched_spans") or []:
+                        if sp and sp in raw_sent and sp != raw_sent:
+                            idx = raw_sent.find(sp)
+                            spans_list.append({"start": idx, "end": idx + len(sp)})
+                    if spans_list:
+                        inner = render_highlighted_html(raw_sent, spans_list, css_class=cls)
+                        rendered = f'{inner} <b>[{score_pct:.0f}%]</b>'
+                    else:
+                        src_name = html.escape(str(item.get("source_title") or "Source"))
+                        rendered = f'<span class="{cls}" title="Score: {score_pct:.1f}% | {src_name}">{escaped_sent} <b>[{score_pct:.0f}%]</b></span>'
                 else:
                     rendered = escaped_sent
                 pages_grouped.setdefault(page, []).append(rendered)
@@ -608,7 +641,7 @@ with h2:
         st.session_state.pop("history", None)
 with h3:
     with st.popover("🗑️ Clear History", use_container_width=True):
-        st.warning("Delete all saved analysis records from SQLite?")
+        st.warning("Clear your saved analysis history entries?")
         if st.button("Confirm Delete All", type="primary", use_container_width=True):
             _, del_err = request_backend("DELETE", "/api/history")
             if del_err:

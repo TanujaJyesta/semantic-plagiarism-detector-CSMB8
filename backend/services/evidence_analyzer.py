@@ -5,6 +5,7 @@ from __future__ import annotations
 from backend.config import Settings
 from backend.services.academic_filter import classify_academic_noise
 from backend.services.explanation import create_evidence_explanation
+from backend.services.highlighter import compute_aligned_highlight_spans
 from backend.services.nlp_utils import detect_polarity_conflict, extract_content_lemmas
 from backend.services.plagiarism_detector import (
     classify_match,
@@ -69,11 +70,12 @@ def analyze_evidence(
     low_information = is_noise or too_short_or_empty or insufficient_for_lexical
 
     # Generic terminology alone (e.g. "cosine similarity" + "machine learning") must not flag plagiarism.
+    shared_generic = max(0, shared_meaningful_tokens - shared_distinctive)
     generic_only = (
         not low_information
         and shared_distinctive < 2
-        and len(s_distinct) < 3
-        and len(r_distinct) < 3
+        and shared_generic >= 3
+        and not (tfidf_score >= 0.75 and sbert_score >= 0.88)
     )
 
     raw_combined, combined = compute_hybrid_score(
@@ -136,6 +138,7 @@ def analyze_evidence(
         "risk": risk,
         "polarity_conflict": polarity,
         "matched_terms": matched_terms,
+        "highlight_spans": compute_aligned_highlight_spans(student_text, source_text),
         "search_relevance": round(float(source.get("search_score", 0.0)), 4),
     }
     match["explanation"] = create_evidence_explanation(match)

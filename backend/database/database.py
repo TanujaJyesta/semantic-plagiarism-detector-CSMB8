@@ -1,98 +1,109 @@
-"""SQLite database engine, session factory, and safe schema initialization."""
+"""History storage selector: cloud Supabase Postgres when configured, else in-memory fallback.
+
+Local persistent databases (SQLite, etc.) are intentionally disabled.
+"""
 
 from __future__ import annotations
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import declarative_base, sessionmaker
+import copy
+import os
+import threading
+import uuid
+from collections import OrderedDict
+from datetime import datetime, timezone
 
-from backend.config import Settings
-
-
-DATABASE_URL = Settings.from_environment().database_url
-
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False},
-)
-
-SessionLocal = sessionmaker(
-    autocommit=False,
-    autoflush=False,
-    bind=engine,
-)
-
-Base = declarative_base()
+from backend.database.cloud_store import SupabaseHistoryStore
 
 
-def configure_database(database_url: str) -> None:
-    """Rebind the shared session factory, primarily for controlled test databases."""
-    global DATABASE_URL, engine
-    engine.dispose()
-    DATABASE_URL = database_url
-    engine = create_engine(
-        DATABASE_URL,
-        connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {},
-    )
-    SessionLocal.configure(bind=engine)
+MAX_HISTORY_ITEMS = 50
+# Unique per-process fallback used only by direct Python callers without an explicit owner_id.
+# HTTP API requests must provide X-History-Token or receive an isolated ephemeral ID.
+DEFAULT_OWNER_ID = f"proc-{uuid.uuid4().hex[:16]}"
+DATABASE_URL = "in-memory"
+
+
+class InMemoryHistoryStore:
+    """Thread-safe, owner-scoped in-memory fallback store (not persistent across restarts)."""
+
+    def __init__(self, max_items: int = MAX_HISTORY_ITEMS) -> None:
+        self._max_items = max(1, int(max_items))
+        self._lock = threading.RLock()
+        self._next_id = 1
+        self._records: OrderedDict[int, dict] = OrderedDict()
+
+    def save(self, record: dict, owner_id: str = DEFAULT_OWNER_ID) -> int:
+        with self._lock:
+            analysis_id = self._next_id
+            self._next_id += 1
+            stored = copy.deepcopy(record)
+            stored["id"] = analysis_id
+            stored["owner_id"] = owner_id
+            stored.setdefault("created_at", datetime.now(timezone.utc).isoformat())
+            self._records[analysis_id] = stored
+            self._records.move_to_end(analysis_id)
+            while len(self._records) > self._max_items:
+                self._records.popitem(last=False)
+            return analysis_id
+
+    def list_all(self, owner_id: str = DEFAULT_OWNER_ID) -> list[dict]:
+        with self._lock:
+            return [
+                copy.deepcopy(record)
+                for record in reversed(self._records.values())
+                if record.get("owner_id", DEFAULT_OWNER_ID) == owner_id
+            ]
+
+    def get(self, analysis_id: int, owner_id: str = DEFAULT_OWNER_ID) -> dict | None:
+        with self._lock:
+            record = self._records.get(int(analysis_id))
+            if record is None or record.get("owner_id", DEFAULT_OWNER_ID) != owner_id:
+                return None
+            return copy.deepcopy(record)
+
+    def delete(self, analysis_id: int, owner_id: str = DEFAULT_OWNER_ID) -> bool:
+        with self._lock:
+            record = self._records.get(int(analysis_id))
+            if record is None or record.get("owner_id", DEFAULT_OWNER_ID) != owner_id:
+                return False
+            self._records.pop(int(analysis_id), None)
+            return True
+
+    def clear(self, owner_id: str = DEFAULT_OWNER_ID) -> None:
+        with self._lock:
+            to_remove = [
+                key
+                for key, rec in self._records.items()
+                if rec.get("owner_id", DEFAULT_OWNER_ID) == owner_id
+            ]
+            for key in to_remove:
+                self._records.pop(key, None)
+
+
+history_store = InMemoryHistoryStore()
+
+
+def cloud_history_configured() -> bool:
+    """Return True when cloud Supabase history credentials are set."""
+    url = (os.getenv("SUPABASE_URL") or "").strip()
+    key = (os.getenv("SUPABASE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    return bool(url.startswith("https://") and key)
+
+
+def get_history_backend():
+    """Return `(store, storage_mode, is_persistent)` with zero local DB fallback files."""
+    url = (os.getenv("SUPABASE_URL") or "").strip()
+    key = (os.getenv("SUPABASE_KEY") or os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    if url.startswith("https://") and key:
+        return SupabaseHistoryStore(url, key), "supabase_cloud", True
+    return history_store, "in_memory_fallback", False
+
+
+def configure_database(_database_url: str | None = None) -> None:
+    """No-op compatibility hook: local persistent databases are intentionally disabled."""
+    global DATABASE_URL
+    DATABASE_URL = "in-memory"
 
 
 def initialize_database() -> None:
-    """Create current tables and add safe columns to existing local SQLite tables."""
-    from backend.database import models  # noqa: F401
-
-    Base.metadata.create_all(bind=engine)
-    if not DATABASE_URL.startswith("sqlite"):
-        return
-
-    expected_columns = {
-        "analyses": {
-            "filename": "VARCHAR",
-            "document_sha256": "VARCHAR(64)",
-            "analysis_uuid": "VARCHAR(36)",
-            "reference_filename": "VARCHAR",
-            "status": "VARCHAR DEFAULT 'completed'",
-            "total_passages": "INTEGER DEFAULT 0",
-            "searched_passages": "INTEGER DEFAULT 0",
-            "source_count": "INTEGER DEFAULT 0",
-            "retrieved_source_count": "INTEGER DEFAULT 0",
-            "readable_source_count": "INTEGER DEFAULT 0",
-            "unique_source_count": "INTEGER DEFAULT 0",
-            "candidate_match_count": "INTEGER DEFAULT 0",
-            "merged_match_count": "INTEGER DEFAULT 0",
-            "suspicious_match_count": "INTEGER DEFAULT 0",
-            "highest_similarity": "FLOAT DEFAULT 0",
-            "overall_risk": "VARCHAR DEFAULT 'no_strong_evidence'",
-            "detection_method": "VARCHAR DEFAULT 'hybrid_minilm'",
-            "model_name": "VARCHAR DEFAULT 'all-MiniLM-L6-v2'",
-            "alpha": "FLOAT DEFAULT 0.60",
-            "detection_threshold": "FLOAT DEFAULT 0.50",
-            "error_message": "TEXT",
-        },
-        "match_results": {
-            "page_number": "INTEGER",
-            "source_title": "VARCHAR",
-            "source_url": "VARCHAR",
-            "matched_span_text": "TEXT",
-            "char_start": "INTEGER",
-            "char_end": "INTEGER",
-            "containment_score": "FLOAT DEFAULT 0",
-            "merged_window_count": "INTEGER DEFAULT 1",
-            "granularity_level": "VARCHAR",
-            "combined_score": "FLOAT DEFAULT 0",
-            "alpha": "FLOAT DEFAULT 0.60",
-            "detection_threshold": "FLOAT DEFAULT 0.50",
-            "paraphrase_level": "VARCHAR",
-            "risk_level": "VARCHAR DEFAULT 'no_strong_evidence'",
-            "matched_terms_json": "TEXT",
-            "polarity_conflict": "BOOLEAN DEFAULT 0",
-            "polarity_reason": "TEXT",
-        },
-    }
-    with engine.begin() as connection:
-        connection.exec_driver_sql("DROP TABLE IF EXISTS search_cache")
-        connection.exec_driver_sql("DROP TABLE IF EXISTS page_cache")
-        for table, columns in expected_columns.items():
-            existing = {row[1] for row in connection.exec_driver_sql(f"PRAGMA table_info({table})")}
-            for name, definition in columns.items():
-                if name not in existing:
-                    connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+    """No-op compatibility hook: no files or tables are created on disk."""
+    return None

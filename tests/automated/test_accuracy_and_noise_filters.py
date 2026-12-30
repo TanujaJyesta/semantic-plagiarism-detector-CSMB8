@@ -8,8 +8,6 @@ import unittest
 from pathlib import Path
 
 TEST_DIR = tempfile.TemporaryDirectory()
-TEST_DB = Path(TEST_DIR.name) / "accuracy_noise.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB}"
 
 from backend.config import Settings  # noqa: E402
 from backend.database.database import configure_database, initialize_database  # noqa: E402
@@ -28,7 +26,7 @@ from backend.services.tfidf_model import calculate_tfidf_similarity  # noqa: E40
 class AccuracyAndNoiseFilterTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        configure_database(f"sqlite:///{TEST_DB}")
+        configure_database("in-memory")
         initialize_database()
 
     def setUp(self):

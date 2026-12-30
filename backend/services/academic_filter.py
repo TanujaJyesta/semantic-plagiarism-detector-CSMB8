@@ -17,6 +17,13 @@ REFERENCE_HEADING_RE = re.compile(
     re.IGNORECASE,
 )
 BIB_ENTRY_RE = re.compile(r"^(?:\[\d+\]|\d+\.\s+[A-Z][a-z]+,)", re.IGNORECASE)
+QUOTED_REF_TITLE_RE = re.compile(
+    r'["\u201c][^\u201d"]{12,}["\u201d][,.;]?\s+[A-Z][A-Za-z&]+',
+)
+BIB_METADATA_RE = re.compile(
+    r"\b(?:vol\.|no\.|pp\.|pages\s+\d+|isbn|issn|arxiv:\d+|proceedings\s+of|ieee\s+trans|expert\s+systems|journal\s+of)\b",
+    re.IGNORECASE,
+)
 CAPTION_PREFIX_RE = re.compile(
     r"^(?:fig(?:ure)?|table|tab\.?)\s*[ivx\d]+(?:\.\d+)?\s*[:.\-–]?\s*",
     re.IGNORECASE,
@@ -87,8 +94,12 @@ def classify_academic_noise(text: str, in_references_section: bool = False) -> d
     if in_references_section:
         return {"is_noise": True, "reason": "bibliography_entry"}
 
-    # Standalone bibliography entry even before an explicit heading
+    # Standalone bibliography entry or quoted reference title even without leading [n]
     if BIB_ENTRY_RE.match(clean) and re.search(r"\b(?:19|20)\d{2}\b", clean):
+        return {"is_noise": True, "reason": "bibliography_entry"}
+    if QUOTED_REF_TITLE_RE.search(clean) and (BIB_METADATA_RE.search(clean) or "," in clean or "\u201d" in clean):
+        return {"is_noise": True, "reason": "bibliography_entry"}
+    if BIB_METADATA_RE.search(clean) and re.search(r"\b(?:19|20)\d{2}\b", clean) and len(clean.split()) <= 30:
         return {"is_noise": True, "reason": "bibliography_entry"}
 
     # Pure DOI or URL line

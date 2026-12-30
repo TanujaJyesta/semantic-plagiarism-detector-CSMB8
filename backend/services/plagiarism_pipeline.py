@@ -83,6 +83,7 @@ def _build_comparison_units(
     sentences: list[dict],
     settings: Settings,
     include_subwindows: bool = True,
+    source_long_sentence_only: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Build multi-granularity units (paragraph, sentence, subsentence) excluding academic noise."""
     content_sentences = [s for s in sentences if not s.get("is_academic_noise", False)]
@@ -94,16 +95,24 @@ def _build_comparison_units(
         window_size=settings.passage_window_size,
         stride=settings.passage_window_stride,
     )
-    subwindows = (
-        build_subsentence_windows(
+    if include_subwindows:
+        subwindows = build_subsentence_windows(
             content_sentences,
             window_words=settings.subwindow_words,
             stride_words=max(5, settings.subwindow_stride),
             min_sentence_words=15,
         )
-        if include_subwindows
-        else []
-    )
+    elif source_long_sentence_only:
+        # Selective sub-windowing on very long source sentences (>= 20 words) so short
+        # copied submitted sentences align accurately without bloating normal comparisons.
+        subwindows = build_subsentence_windows(
+            content_sentences,
+            window_words=max(10, settings.subwindow_words),
+            stride_words=max(4, settings.subwindow_stride),
+            min_sentence_words=20,
+        )
+    else:
+        subwindows = []
 
     units: list[dict] = []
     seen_keys: set[tuple[int, str]] = set()
@@ -356,7 +365,10 @@ def analyze_document_pair_detailed(
         raise ValueError("The submitted document did not contain extractable text.")
 
     source_overlapping, source_units = _build_comparison_units(
-        source_sentences, settings, include_subwindows=False
+        source_sentences,
+        settings,
+        include_subwindows=False,
+        source_long_sentence_only=True,
     )
     source_passages = [
         {

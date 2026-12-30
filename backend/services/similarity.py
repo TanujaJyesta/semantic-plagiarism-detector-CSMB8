@@ -6,6 +6,7 @@ import numpy as np
 
 from backend.config import Settings
 from backend.services.explanation import create_evidence_explanation
+from backend.services.highlighter import compute_aligned_highlight_spans
 from backend.services.preprocessing import prepare_text_passages
 from backend.services.sbert_model import MODEL_NAME, calculate_sbert_similarity
 from backend.services.tfidf_model import calculate_tfidf_similarity, compute_asymmetric_containment
@@ -167,6 +168,9 @@ def merge_adjacent_source_matches(matches: list[dict]) -> list[dict]:
 
                 merged_terms = sorted(set(current.get("matched_terms", [])) | set(nxt.get("matched_terms", [])))
                 current["matched_terms"] = merged_terms
+                current["highlight_spans"] = compute_aligned_highlight_spans(
+                    current["submitted_passage"], current["matched_passage"]
+                )
                 current["explanation"] = create_evidence_explanation(current)
             else:
                 merged_all.append(current)

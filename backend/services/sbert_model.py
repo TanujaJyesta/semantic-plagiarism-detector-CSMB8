@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from collections import OrderedDict
 
 import numpy as np
@@ -21,29 +22,33 @@ SUPPORTED_SBERT_MODELS = (MODEL_NAME, MPNET_MODEL_NAME)
 _MODELS: dict[str, SentenceTransformer] = {}
 _MODEL_ERRORS: dict[str, Exception] = {}
 _EMBEDDING_CACHE: OrderedDict[tuple[str, str], np.ndarray] = OrderedDict()
+_MODEL_LOCK = threading.Lock()
+_CACHE_LOCK = threading.Lock()
 MAX_CACHED_EMBEDDINGS = 2048
 
 LOGGER = logging.getLogger(__name__)
 
 
 def get_model(model_name: str = MODEL_NAME) -> SentenceTransformer:
-    """Return the process-cached CPU SBERT model, loading only when required."""
+    """Return the process-cached CPU SBERT model, loading safely once across threads."""
     if model_name in _MODELS:
         return _MODELS[model_name]
-    if model_name in _MODEL_ERRORS:
-        raise ModelUnavailableError(f"SBERT model '{model_name}' is unavailable.") from _MODEL_ERRORS[model_name]
-
-    try:
+    with _MODEL_LOCK:
+        if model_name in _MODELS:
+            return _MODELS[model_name]
+        if model_name in _MODEL_ERRORS:
+            raise ModelUnavailableError(f"SBERT model '{model_name}' is unavailable.") from _MODEL_ERRORS[model_name]
         try:
-            model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
-        except Exception:
-            model = SentenceTransformer(model_name, device="cpu")
-        _MODELS[model_name] = model
-        return model
-    except Exception as exc:
-        _MODEL_ERRORS[model_name] = exc
-        LOGGER.exception("Could not initialize SBERT model '%s'", model_name)
-        raise ModelUnavailableError(f"SBERT model '{model_name}' could not be initialized.") from exc
+            try:
+                model = SentenceTransformer(model_name, device="cpu", local_files_only=True)
+            except Exception:
+                model = SentenceTransformer(model_name, device="cpu")
+            _MODELS[model_name] = model
+            return model
+        except Exception as exc:
+            _MODEL_ERRORS[model_name] = exc
+            LOGGER.exception("Could not initialize SBERT model '%s'", model_name)
+            raise ModelUnavailableError(f"SBERT model '{model_name}' could not be initialized.") from exc
 
 
 def sbert_available(model_name: str = MODEL_NAME) -> bool:
@@ -62,23 +67,26 @@ def sbert_available(model_name: str = MODEL_NAME) -> bool:
 
 def clear_embedding_cache() -> None:
     """Free cached sentence embeddings when needed on low-RAM machines."""
-    _EMBEDDING_CACHE.clear()
+    with _CACHE_LOCK:
+        _EMBEDDING_CACHE.clear()
 
 
 def _cache_get(model_name: str, text: str) -> np.ndarray | None:
     key = (model_name, text)
-    vec = _EMBEDDING_CACHE.get(key)
-    if vec is not None:
-        _EMBEDDING_CACHE.move_to_end(key)
-    return vec
+    with _CACHE_LOCK:
+        vec = _EMBEDDING_CACHE.get(key)
+        if vec is not None:
+            _EMBEDDING_CACHE.move_to_end(key)
+        return vec
 
 
 def _cache_put(model_name: str, text: str, vector: np.ndarray) -> None:
     key = (model_name, text)
-    _EMBEDDING_CACHE[key] = vector
-    _EMBEDDING_CACHE.move_to_end(key)
-    if len(_EMBEDDING_CACHE) > MAX_CACHED_EMBEDDINGS:
-        _EMBEDDING_CACHE.popitem(last=False)
+    with _CACHE_LOCK:
+        _EMBEDDING_CACHE[key] = vector
+        _EMBEDDING_CACHE.move_to_end(key)
+        if len(_EMBEDDING_CACHE) > MAX_CACHED_EMBEDDINGS:
+            _EMBEDDING_CACHE.popitem(last=False)
 
 
 def generate_embeddings(sentences, model_name: str = MODEL_NAME, batch_size: int = 32):
