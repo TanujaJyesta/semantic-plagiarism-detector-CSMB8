@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from functools import lru_cache
 
 import spacy
@@ -13,6 +14,7 @@ LOGGER = logging.getLogger(__name__)
 
 _NLP = None
 _NLP_MODE = None
+_NLP_LOCK = threading.Lock()
 
 NEGATION_TOKENS = {
     "not", "n't", "never", "no", "none", "neither", "nor", "nothing",
@@ -40,21 +42,24 @@ ANTONYM_PAIRS = (
 
 
 def get_nlp(model_name: str = "en_core_web_sm"):
-    """Load and cache the spaCy pipeline once per process, with safe blank fallback."""
+    """Load and cache the spaCy pipeline once per process, safely across threads."""
     global _NLP, _NLP_MODE
     if _NLP is not None:
         return _NLP
-    try:
-        _NLP = spacy.load(model_name, disable=["ner"])
-        _NLP_MODE = model_name
-        LOGGER.info("Loaded spaCy model '%s'", model_name)
-    except Exception:
-        _NLP = spacy.blank("en")
-        if "sentencizer" not in _NLP.pipe_names:
-            _NLP.add_pipe("sentencizer")
-        _NLP_MODE = "blank_en"
-        LOGGER.warning("spaCy model '%s' unavailable; using blank English sentencizer.", model_name)
-    return _NLP
+    with _NLP_LOCK:
+        if _NLP is not None:
+            return _NLP
+        try:
+            _NLP = spacy.load(model_name, disable=["ner"])
+            _NLP_MODE = model_name
+            LOGGER.info("Loaded spaCy model '%s'", model_name)
+        except Exception:
+            _NLP = spacy.blank("en")
+            if "sentencizer" not in _NLP.pipe_names:
+                _NLP.add_pipe("sentencizer")
+            _NLP_MODE = "blank_en"
+            LOGGER.warning("spaCy model '%s' unavailable; using blank English sentencizer.", model_name)
+        return _NLP
 
 
 def segment_sentences(text: str) -> list[str]:

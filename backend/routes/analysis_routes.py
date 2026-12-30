@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import Blueprint, current_app, jsonify, request
 
 from backend.config import Settings
-from backend.services.database_service import save_web_analysis_to_database
+from backend.services.database_service import derive_owner_id, save_web_analysis_with_meta
 from backend.services.exceptions import (
     ConfigurationError,
     DocumentProcessingError,
@@ -46,6 +46,7 @@ def analyze():
     except ValueError as exc:
         return jsonify({"status": "error", "message": str(exc)}), 400
 
+    owner_id = derive_owner_id(request.headers.get("X-History-Token"))
     upload_folder = Path(current_app.config["UPLOAD_FOLDER"])
     temporary_path: Path | None = None
     reference_path: Path | None = None
@@ -74,7 +75,29 @@ def analyze():
                 temporary_path, original_name, effective_settings
             )
 
-        report["analysis_id"] = save_web_analysis_to_database(report)
+        try:
+            analysis_id, storage_mode, is_persistent = save_web_analysis_with_meta(
+                report, owner_id=owner_id
+            )
+            report["analysis_id"] = analysis_id
+            report["history_saved"] = True
+            report["history_storage"] = storage_mode
+            report["history_persistent"] = is_persistent
+            if not is_persistent:
+                report.setdefault("warnings", []).append(
+                    "Cloud history is not configured (set SUPABASE_URL and SUPABASE_KEY). "
+                    "This result is stored in temporary in-memory history and will clear on restart."
+                )
+        except ExternalServiceError as exc:
+            LOGGER.warning("Cloud history save failed: %s", exc)
+            report["analysis_id"] = None
+            report["history_saved"] = False
+            report["history_storage"] = "supabase_cloud"
+            report["history_persistent"] = False
+            report.setdefault("warnings", []).append(
+                f"Analysis completed, but saving to cloud history failed: {exc}"
+            )
+
         return jsonify(report), 200
     except UploadValidationError as exc:
         return jsonify({"status": "error", "message": str(exc)}), exc.status_code

@@ -32,6 +32,50 @@ def normalize_text(text: str) -> str:
     return clean_extracted_text(text)
 
 
+def _find_span_in_raw(raw_text: str, cleaned_sentence: str, search_from: int = 0) -> tuple[int, int]:
+    """Locate the original character span in raw text corresponding to a cleaned sentence."""
+    if not cleaned_sentence:
+        return search_from, search_from
+
+    direct = raw_text.find(cleaned_sentence, search_from)
+    if direct != -1:
+        return direct, direct + len(cleaned_sentence)
+
+    # Allow arbitrary whitespace, soft hyphens, bullets, and hyphenated line breaks between tokens.
+    tokens = re.findall(r"\S+", cleaned_sentence)
+    if not tokens:
+        return search_from, search_from
+
+    escaped_parts = []
+    for tok in tokens:
+        # Allow optional PDF hyphenated line wrap inside alphabetic words.
+        if tok.isalpha() and len(tok) >= 4:
+            chars = [re.escape(ch) for ch in tok]
+            escaped_parts.append(r"(?:\u00ad|-\s*\r?\n\s*)?".join(chars))
+        else:
+            escaped_parts.append(re.escape(tok))
+
+    gap = r"(?:\s|\u00ad|[\u2022\u25cf\u25aa\uf0b7])+"
+    pattern = gap.join(escaped_parts)
+    try:
+        match = re.search(pattern, raw_text[search_from:])
+        if match:
+            return search_from + match.start(), search_from + match.end()
+    except re.error:
+        pass
+
+    # Fallback: anchor on first and last word tokens.
+    first_match = re.search(re.escape(tokens[0]), raw_text[search_from:])
+    if first_match:
+        start = search_from + first_match.start()
+        end_search = raw_text.find(tokens[-1], start)
+        if end_search != -1:
+            return start, end_search + len(tokens[-1])
+        return start, start + len(cleaned_sentence)
+
+    return search_from, min(len(raw_text), search_from + len(cleaned_sentence))
+
+
 def _strip_repeated_headers_footers(pages: list[dict]) -> list[dict]:
     """Remove short header/footer lines repeated across 3+ PDF pages."""
     if len(pages) < 3:
@@ -72,7 +116,11 @@ def extract_pdf_text(file_path) -> list[dict]:
                 raw_pages.append({"page_number": page_number, "text": raw_text})
         stripped = _strip_repeated_headers_footers(raw_pages)
         return [
-            {"page_number": p["page_number"], "text": clean_extracted_text(p["text"])}
+            {
+                "page_number": p["page_number"],
+                "raw_text": p["text"],
+                "text": clean_extracted_text(p["text"]),
+            }
             for p in stripped
             if clean_extracted_text(p["text"])
         ]
@@ -179,15 +227,12 @@ def process_document(file_path) -> list[dict]:
     in_references_section = False
 
     for page in pages:
+        raw_page = page.get("raw_text", page["text"])
         cleaned_page = normalize_text(page["text"])
         page_sentences = split_sentences(cleaned_page)
         cursor = 0
         for sentence in page_sentences:
-            found_idx = cleaned_page.find(sentence, cursor)
-            if found_idx == -1:
-                found_idx = cursor
-            char_start = found_idx
-            char_end = found_idx + len(sentence)
+            char_start, char_end = _find_span_in_raw(raw_page, sentence, cursor)
             cursor = char_end
 
             if is_reference_heading(sentence):
@@ -201,13 +246,14 @@ def process_document(file_path) -> list[dict]:
                 "char_end": char_end,
                 "doc_char_start": doc_offset + char_start,
                 "doc_char_end": doc_offset + char_end,
+                "raw_text_span": raw_page[char_start:char_end],
                 "section": "references" if in_references_section else "body",
                 "is_academic_noise": noise_info["is_noise"],
                 "noise_reason": noise_info["reason"],
                 "text": sentence,
             })
             sentence_id += 1
-        doc_offset += len(cleaned_page) + 1
+        doc_offset += len(raw_page) + 1
 
     return sentences
 

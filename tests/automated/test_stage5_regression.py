@@ -9,15 +9,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from sqlalchemy import inspect
-
 TEST_DIR = tempfile.TemporaryDirectory()
-TEST_DB = Path(TEST_DIR.name) / "stage5_regression.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB}"
 
 from backend.app import app  # noqa: E402
 from backend.config import Settings  # noqa: E402
-from backend.database.database import configure_database, engine, initialize_database  # noqa: E402
+from backend.database.database import history_store  # noqa: E402
 from backend.services.exceptions import ExternalServiceError  # noqa: E402
 from backend.services.history_service import get_analysis_by_id  # noqa: E402
 from backend.services.plagiarism_pipeline import (  # noqa: E402
@@ -44,8 +40,7 @@ class _MockResponse:
 class Stage5RegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        configure_database(f"sqlite:///{TEST_DB}")
-        initialize_database()
+        history_store.clear()
 
     def setUp(self):
         os.environ["TAVILY_API_KEY"] = "mock-tavily-key"
@@ -55,13 +50,15 @@ class Stage5RegressionTests(unittest.TestCase):
         os.environ["ENABLE_JINA_FALLBACK"] = "false"
         self.settings = Settings.from_environment()
 
-    def test_no_persistent_webpage_cache_tables_exist_in_sqlite(self):
-        tables = set(inspect(engine).get_table_names())
-        self.assertIn("analyses", tables)
-        self.assertIn("match_results", tables)
-        self.assertIn("source_records", tables)
-        self.assertNotIn("search_cache", tables)
-        self.assertNotIn("page_cache", tables)
+    def test_no_persistent_database_or_cache_files_created(self):
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        db_files = list(repo_root.glob("*.db")) + list(repo_root.glob("*.sqlite*"))
+        self.assertEqual(db_files, [])
+        res = app.test_client().get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json["database"], "disabled")
+        self.assertEqual(res.json["storage"], "in_memory_fallback")
+        self.assertFalse(res.json["persistent_history"])
 
     # 1. Short copied passage inside a long original paragraph
     def test_01_short_copied_passage_inside_long_paragraph(self):
@@ -229,10 +226,15 @@ class Stage5RegressionTests(unittest.TestCase):
             {"passage_id": 5, "text": "Urban canopy transpiration lowers summer pavement temperatures across dense metropolitan corridors."},
         ]
 
-        # A. When Tavily already returns >= 5 unique candidates in initial batch, stop early & skip OpenAlex.
+        # A. When Tavily already returns >= 5 RELEVANT unique candidates in initial batch, stop early & skip OpenAlex.
         sufficient_results = {
             "results": [
-                {"title": f"Paper {j}", "url": f"https://journal.org/p{j}", "content": "x", "score": 0.9}
+                {
+                    "title": f"Quantum Surface Codes and Superconducting Qubits {j}",
+                    "url": f"https://journal.org/p{j}",
+                    "content": "Quantum surface codes protect logical qubits against decoherence errors.",
+                    "score": 0.9,
+                }
                 for j in range(1, 7)
             ]
         }
@@ -312,23 +314,29 @@ class Stage5RegressionTests(unittest.TestCase):
 
     # 12. Historical results remain correctly associated with their original documents
     def test_12_historical_results_stay_associated_with_original_documents(self):
+        from backend.services.database_service import derive_owner_id
+
         client = app.test_client()
+        hdrs = {"X-History-Token": "stage5-owner-key"}
+        owner = derive_owner_id("stage5-owner-key")
         doc1 = io.BytesIO(b"Reinforcement learning optimizes cumulative discounted rewards via policy gradients.")
         doc2 = io.BytesIO(b"Blockchain consensus protocols coordinate distributed ledgers using Byzantine fault tolerance.")
 
         r1 = client.post(
             "/api/analyze",
+            headers=hdrs,
             data={"document": (doc1, "rl.txt"), "reference_document": (io.BytesIO(b"Reinforcement learning optimizes cumulative discounted rewards via policy gradients."), "rl_ref.txt")},
             content_type="multipart/form-data",
         ).json
         r2 = client.post(
             "/api/analyze",
+            headers=hdrs,
             data={"document": (doc2, "bc.txt"), "reference_document": (io.BytesIO(b"Unrelated topic about ocean salinity gradients."), "ocean_ref.txt")},
             content_type="multipart/form-data",
         ).json
 
-        h1 = get_analysis_by_id(r1["analysis_id"])
-        h2 = get_analysis_by_id(r2["analysis_id"])
+        h1 = get_analysis_by_id(r1["analysis_id"], owner_id=owner)
+        h2 = get_analysis_by_id(r2["analysis_id"], owner_id=owner)
         self.assertEqual(h1["filename"], "rl.txt")
         self.assertEqual(h2["filename"], "bc.txt")
         self.assertEqual(h1["document_sha256"], r1["document_sha256"])

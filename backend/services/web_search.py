@@ -241,6 +241,23 @@ def search_crossref(query: str, settings: Settings) -> list[SearchResult]:
     return out
 
 
+def _candidate_relevance(cand: SourceCandidate, doc_tokens: set[str]) -> float:
+    cand_tokens = set(extract_meaningful_tokens(f"{cand.title} {cand.snippet}"))
+    overlap = len(doc_tokens & cand_tokens)
+    return cand.search_score + 0.12 * min(8, overlap) + 0.08 * len(cand.matched_passage_ids)
+
+
+def _count_relevant_candidates(candidates: dict[str, SourceCandidate], doc_tokens: set[str]) -> int:
+    """Count candidates with real topical/token overlap rather than raw URL count alone."""
+    count = 0
+    for cand in candidates.values():
+        cand_tokens = set(extract_meaningful_tokens(f"{cand.title} {cand.snippet}"))
+        overlap = len(doc_tokens & cand_tokens)
+        if overlap >= 2 or (cand.search_score >= 0.75 and overlap >= 1):
+            count += 1
+    return count
+
+
 def _rank_candidates(candidates: list[SourceCandidate], passages: list[dict]) -> list[SourceCandidate]:
     """Rank deduplicated URLs by title/snippet distinctive token overlap, query hits, and score."""
     doc_tokens = set()
@@ -248,9 +265,7 @@ def _rank_candidates(candidates: list[SourceCandidate], passages: list[dict]) ->
         doc_tokens.update(extract_meaningful_tokens(str(p.get("text", ""))))
 
     def _score(cand: SourceCandidate) -> tuple[float, int, float]:
-        cand_tokens = set(extract_meaningful_tokens(f"{cand.title} {cand.snippet}"))
-        overlap = len(doc_tokens & cand_tokens)
-        relevance = cand.search_score + 0.12 * min(8, overlap) + 0.08 * len(cand.matched_passage_ids)
+        relevance = _candidate_relevance(cand, doc_tokens)
         return (round(relevance, 4), len(cand.matched_passage_ids), cand.search_score)
 
     return sorted(candidates, key=_score, reverse=True)
@@ -316,10 +331,14 @@ def discover_sources(
 
     tavily_unavailable = False
     has_secondary = bool(settings.brave_api_key or settings.enable_openalex or settings.enable_crossref)
+    doc_tokens = set()
+    for p in passages:
+        doc_tokens.update(extract_meaningful_tokens(str(p.get("text", ""))))
 
     for idx, spec in enumerate(query_specs):
-        # Stop early once primary provider gives sufficient source coverage.
-        if idx >= initial_batch and len(candidates) >= settings.max_source_pages:
+        # Stop early ONLY when sufficient RELEVANT candidates have been collected.
+        relevant_count = _count_relevant_candidates(candidates, doc_tokens)
+        if idx >= initial_batch and relevant_count >= settings.max_source_pages:
             break
         if idx >= initial_batch:
             adaptive_expanded = True
@@ -344,8 +363,8 @@ def discover_sources(
                     if msg not in warnings_out:
                         warnings_out.append(msg)
 
-        # Use secondary providers ONLY if primary is unavailable or coverage is insufficient (< 3).
-        if tavily_unavailable or len(candidates) < 3:
+        # Use secondary providers ONLY if primary is unavailable or relevant coverage is low (< 3).
+        if tavily_unavailable or _count_relevant_candidates(candidates, doc_tokens) < 3:
             if settings.brave_api_key:
                 _merge_results(search_brave(q, settings), pid)
             if idx < 3:

@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from flask import Blueprint, jsonify
-from sqlalchemy import text
 
 from backend.config import DETECTION_METHODS, Settings
-from backend.database.database import SessionLocal
+from backend.database.database import cloud_history_configured, get_history_backend
 from backend.services.sbert_model import sbert_available
 
 
@@ -15,32 +14,31 @@ health_bp = Blueprint("health", __name__)
 
 @health_bp.route("/", methods=["GET"])
 def home():
+    _store, storage_mode, is_persistent = get_history_backend()
     return jsonify({
         "status": "success",
         "message": "Explainable Semantic Plagiarism Detection API",
         "workflow": "one document -> public web sources -> evidence report",
-        "version": "2.1",
+        "storage": storage_mode,
+        "persistent_history": is_persistent,
+        "local_database": "disabled",
+        "version": "2.3",
     })
 
 
 @health_bp.route("/api/health", methods=["GET"])
 def health_check():
-    database = "ok"
-    session = SessionLocal()
-    try:
-        session.execute(text("SELECT 1"))
-    except Exception:
-        database = "unavailable"
-    finally:
-        session.close()
-
     current_settings = Settings.from_environment()
     minilm_ready = sbert_available(current_settings.sbert_model_name)
     mpnet_ready = sbert_available(current_settings.mpnet_model_name)
+    _store, storage_mode, is_persistent = get_history_backend()
 
     return jsonify({
-        "status": "healthy" if database == "ok" else "degraded",
-        "database": database,
+        "status": "healthy",
+        "storage": storage_mode,
+        "persistent_history": is_persistent,
+        "cloud_history_configured": cloud_history_configured(),
+        "database": "cloud_supabase" if is_persistent else "disabled",
         "tavily_configured": bool(current_settings.tavily_api_key),
         "firecrawl_configured": bool(current_settings.firecrawl_api_key),
         "sbert_available": minilm_ready,

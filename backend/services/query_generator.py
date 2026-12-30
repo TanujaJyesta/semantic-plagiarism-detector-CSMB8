@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
+from backend.services.academic_filter import BIB_METADATA_RE, QUOTED_REF_TITLE_RE, classify_academic_noise
 from backend.services.tfidf_model import extract_meaningful_tokens, is_generic_boilerplate
 
 
@@ -17,14 +18,41 @@ ACADEMIC_STOPWORDS = {
     "introduction", "conclusion", "method", "methods", "shown", "shows", "based",
 }
 
+GENERIC_FILLER_PHRASES = (
+    "plays a vital role",
+    "play a vital role",
+    "vital role in",
+    "important role in",
+    "crucial role in",
+    "in recent years",
+    "has gained significant attention",
+    "widely used in",
+    "is designed to",
+    "assisting students, educators",
+    "students, educators, researchers",
+    "academic integrity",
+)
+
 
 def _clean_text(text: str, limit: int) -> str:
-    clean = re.sub(r"\s+", " ", text).strip().strip('"')
+    clean = re.sub(r"\s+", " ", text).strip().strip('"\u201c\u201d')
     return clean[:limit].rsplit(" ", 1)[0] if len(clean) > limit else clean
 
 
+def _is_query_worthy_phrase(phrase: str) -> bool:
+    """Reject generic filler phrases and quoted bibliography/venue fragments."""
+    lower = phrase.lower()
+    if any(filler in lower for filler in GENERIC_FILLER_PHRASES):
+        return False
+    if "\u201d" in phrase or "\u201c" in phrase or QUOTED_REF_TITLE_RE.search(phrase):
+        return False
+    if BIB_METADATA_RE.search(phrase):
+        return False
+    return len(extract_meaningful_tokens(phrase)) >= 3
+
+
 def keyword_query(text: str, maximum_words: int = 10) -> str:
-    """Create a stable keyword query prioritizing uncommon technical terms."""
+    """Create a stable keyword query preserving original in-sentence word order."""
     terms = re.findall(r"[A-Za-z][A-Za-z0-9'-]{2,}", text.lower())
     unique: list[str] = []
     for term in terms:
@@ -38,7 +66,7 @@ def keyword_query(text: str, maximum_words: int = 10) -> str:
 def generate_queries(passage: dict, maximum_queries: int = 2) -> list[str]:
     """Produce bounded search queries for one passage (compatible with existing callers)."""
     text = str(passage.get("text", "")).strip()
-    clean = re.sub(r"\s+", " ", text).strip().strip('"')
+    clean = re.sub(r"\s+", " ", text).strip().strip('"\u201c\u201d')
     if not clean:
         return []
 
@@ -62,7 +90,10 @@ def generate_queries(passage: dict, maximum_queries: int = 2) -> list[str]:
 
 def _distinctiveness_score(text: str, doc_freq: Counter[str]) -> float:
     """Rank passages by rare technical vocabulary, acronyms, and non-boilerplate content."""
-    if is_generic_boilerplate(text):
+    if is_generic_boilerplate(text) or classify_academic_noise(text)["is_noise"]:
+        return 0.0
+    lower = text.lower()
+    if any(filler in lower for filler in GENERIC_FILLER_PHRASES):
         return 0.0
     meaningful = extract_meaningful_tokens(text)
     if len(meaningful) < 5:
@@ -79,7 +110,7 @@ def generate_diverse_document_queries(
     passages: list[dict],
     maximum_queries: int = 8,
 ) -> list[dict]:
-    """Select distinctive non-redundant passages and emit 5-10 diverse search queries."""
+    """Select distinctive non-reference passages and emit diverse, ordered search queries."""
     if not passages or maximum_queries <= 0:
         return []
 
@@ -105,9 +136,14 @@ def generate_diverse_document_queries(
         if len(queries_out) >= maximum_queries:
             break
         passage = passages[idx]
-        text = re.sub(r"\s+", " ", str(passage.get("text", ""))).strip().strip('"')
+        text = re.sub(r"\s+", " ", str(passage.get("text", ""))).strip().strip('"\u201c\u201d')
         toks = passage_tokens[idx]
-        if len(toks) < 5 or is_generic_boilerplate(text):
+        if (
+            len(toks) < 5
+            or is_generic_boilerplate(text)
+            or classify_academic_noise(text)["is_noise"]
+            or any(filler in text.lower() for filler in GENERIC_FILLER_PHRASES)
+        ):
             continue
 
         # Avoid repeatedly searching nearly identical passages.
@@ -119,32 +155,34 @@ def generate_diverse_document_queries(
         selected_token_sets.append(toks)
 
         pid = int(passage.get("passage_id", idx + 1))
-        # Strategy A: Rare technical keyword combination
-        rare_sorted = sorted(toks, key=lambda t: (doc_freq[t], -len(t)))
-        kw = " ".join(rare_sorted[:8])
-        if kw and kw.lower() not in seen_queries:
-            seen_queries.add(kw.lower())
-            queries_out.append({"passage_id": pid, "query": kw, "strategy": "technical_keywords"})
+
+        # Strategy A: Ordered technical phrase query (preserves word order).
+        ordered_kw = keyword_query(text, maximum_words=9)
+        if ordered_kw and _is_query_worthy_phrase(ordered_kw) and ordered_kw.lower() not in seen_queries:
+            seen_queries.add(ordered_kw.lower())
+            queries_out.append({"passage_id": pid, "query": ordered_kw, "strategy": "technical_keywords"})
 
         if len(queries_out) >= maximum_queries:
             break
 
-        # Strategy B: Distinctive quoted 7-word phrase from the richest clause
+        # Strategy B: Distinctive quoted 7-word phrase from the richest non-filler clause.
         words = text.split()
         if len(words) >= 7:
-            best_start = 0
+            best_phrase = ""
             best_score = -1.0
             for s in range(0, len(words) - 6):
-                window_str = " ".join(words[s : s + 7])
+                window_str = " ".join(words[s : s + 7]).strip('"\u201c\u201d,.;:')
+                if not _is_query_worthy_phrase(window_str):
+                    continue
                 w_toks = extract_meaningful_tokens(window_str)
                 sc = sum(1.0 / max(1, doc_freq[t]) for t in set(w_toks))
                 if sc > best_score:
                     best_score = sc
-                    best_start = s
-            phrase = " ".join(words[best_start : best_start + 7])
-            quoted = f'"{phrase}"'
-            if quoted.lower() not in seen_queries:
-                seen_queries.add(quoted.lower())
-                queries_out.append({"passage_id": pid, "query": quoted, "strategy": "distinctive_phrase"})
+                    best_phrase = window_str
+            if best_phrase:
+                quoted = f'"{best_phrase}"'
+                if quoted.lower() not in seen_queries:
+                    seen_queries.add(quoted.lower())
+                    queries_out.append({"passage_id": pid, "query": quoted, "strategy": "distinctive_phrase"})
 
     return queries_out[:maximum_queries]

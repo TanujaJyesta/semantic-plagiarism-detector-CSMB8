@@ -207,7 +207,7 @@ class Settings:
         return cls(
             tavily_api_key=os.getenv("TAVILY_API_KEY") or None,
             firecrawl_api_key=os.getenv("FIRECRAWL_API_KEY") or None,
-            database_url=os.getenv("DATABASE_URL", "sqlite:///./plagiarism.db"),
+            database_url="in-memory",
             max_file_size_mb=_integer("MAX_FILE_SIZE_MB", 10),
             max_search_passages=_integer("MAX_SEARCH_PASSAGES", 10),
             max_search_queries=_integer("MAX_SEARCH_QUERIES", 20),

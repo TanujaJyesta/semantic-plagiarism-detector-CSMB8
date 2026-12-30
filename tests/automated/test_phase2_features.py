@@ -14,8 +14,6 @@ from docx import Document
 from docx.enum.text import WD_BREAK
 
 TEST_DIR = tempfile.TemporaryDirectory()
-TEST_DB = Path(TEST_DIR.name) / "phase2_test.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB}"
 
 from backend.app import app  # noqa: E402
 from backend.config import DETECTION_METHODS, Settings  # noqa: E402
@@ -44,7 +42,7 @@ from backend.services.web_search import SourceCandidate  # noqa: E402
 class Phase2FeatureTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        configure_database(f"sqlite:///{TEST_DB}")
+        configure_database("in-memory")
         initialize_database()
 
     def setUp(self):
@@ -219,11 +217,16 @@ class Phase2FeatureTests(unittest.TestCase):
         self.assertEqual(retrieved[0].url, "https://example.org/p8")
 
     def test_flask_two_document_upload_and_history_consistency(self):
+        from backend.services.database_service import derive_owner_id
+
         client = app.test_client()
+        hdrs = {"X-History-Token": "phase2-test-owner"}
+        owner = derive_owner_id("phase2-test-owner")
         ref_bytes = io.BytesIO(b"Explainable AI helps reviewers understand automated similarity decisions.")
         sub_bytes = io.BytesIO(b"Explainable AI helps reviewers understand automated similarity decisions.")
         res = client.post(
             "/api/analyze",
+            headers=hdrs,
             data={
                 "document": (sub_bytes, "submitted.txt"),
                 "reference_document": (ref_bytes, "reference.txt"),
@@ -239,7 +242,7 @@ class Phase2FeatureTests(unittest.TestCase):
         self.assertGreaterEqual(body["summary"]["suspicious_matches"], 1)
         self.assertGreaterEqual(body["summary"]["highest_similarity"], 0.90)
 
-        saved = get_analysis_by_id(body["analysis_id"])
+        saved = get_analysis_by_id(body["analysis_id"], owner_id=owner)
         self.assertIsNotNone(saved)
         self.assertAlmostEqual(saved["summary"]["highest_similarity"], body["summary"]["highest_similarity"], places=4)
         self.assertEqual(saved["summary"]["threshold"], 0.50)

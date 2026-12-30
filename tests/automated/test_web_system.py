@@ -13,8 +13,6 @@ import numpy as np
 from docx import Document
 
 TEST_DIRECTORY = tempfile.TemporaryDirectory()
-TEST_DB_PATH = Path(TEST_DIRECTORY.name) / "test.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH}"
 
 from backend.app import app  # noqa: E402
 from backend.config import Settings  # noqa: E402
@@ -113,7 +111,7 @@ class FakeResponse:
 class ComprehensiveWebSystemTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        configure_database(f"sqlite:///{TEST_DB_PATH}")
+        configure_database("in-memory")
         initialize_database()
 
     def setUp(self):
@@ -245,7 +243,7 @@ class ComprehensiveWebSystemTests(unittest.TestCase):
         no_key_settings = Settings(
             tavily_api_key=None,
             firecrawl_api_key=None,
-            database_url="sqlite:///:memory:",
+            database_url="in-memory",
             max_file_size_mb=10,
             max_search_passages=10,
             max_search_queries=20,

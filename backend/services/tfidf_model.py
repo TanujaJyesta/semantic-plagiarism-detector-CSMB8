@@ -23,7 +23,7 @@ GENERIC_ACADEMIC_TOKENS = {
 }
 
 GENERIC_DOMAIN_TOKENS = {
-    "cosine", "similarity", "tfidf", "bert", "sbert", "minilm", "mpnet",
+    "cosine", "similarity", "tfidf", "idf", "bert", "sbert", "minilm", "mpnet",
     "machine", "learning", "deep", "neural", "network", "networks", "natural",
     "language", "processing", "classification", "preprocessing", "dataset", "datasets",
     "accuracy", "precision", "recall", "score", "scores", "model", "models",
@@ -136,7 +136,14 @@ def compute_asymmetric_containment(
             shared_counts[i, j] = len(overlap)
             if len(overlap) < min_meaningful_tokens:
                 continue
+            stu_weight = sum(idf[t] for t in u_set)
+            if stu_weight <= 0:
+                continue
             overlap_weight = sum(idf[t] for t in overlap)
-            containment[i, j] = min(1.0, overlap_weight / src_weight)
+            # Bidirectional containment: detects both short-source-in-long-submitted
+            # and short-submitted-in-long-source without distorting full-text TF-IDF.
+            cont_src = overlap_weight / src_weight
+            cont_stu = overlap_weight / stu_weight
+            containment[i, j] = min(1.0, max(cont_src, cont_stu))
 
     return containment, shared_counts
